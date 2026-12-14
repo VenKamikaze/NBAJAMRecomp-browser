@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NBA JAM Recomp</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: 15px/1.45 system-ui, sans-serif; color: #eee; }
+  /* SDL follows the canvas' CSS size (resizable window) */
+  #canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .78); }
+  #overlay.hidden { display: none; }
+  .panel { width: min(560px, 92vw); max-height: 90vh; overflow: auto; background: #17110d; border: 1px solid #ff6a00; border-radius: 12px; padding: 22px 26px; box-shadow: 0 10px 50px #000; }
+  h1 { margin: 0 0 4px; font-size: 26px; color: #ff6a00; letter-spacing: 1px; }
+  .dim { color: #aaa; font-size: 13px; }
+  button, label.btn { display: inline-block; margin: 6px 6px 0 0; padding: 8px 16px; border-radius: 8px; border: 1px solid #ff6a00; background: #2a1a10; color: #fff; cursor: pointer; font: inherit; }
+  button.go { background: #ff6a00; color: #000; font-weight: 700; }
+  ul { padding-left: 18px; margin: 6px 0; } li { font-size: 13px; }
+  li button { margin: 0 0 0 8px; padding: 0 6px; font-size: 12px; }
+  #pads li { list-style: none; margin: 3px 0; }
+  #pads b { display: inline-block; min-width: 22px; margin-right: 6px; padding: 0 6px; border-radius: 6px; background: #2f8f4a; color: #fff; text-align: center; }
+  #pads .warn b { background: #b0701a; }
+  #pads .warn { color: #ffc56b; }
+  .alert { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #4a1b12; border: 1px solid #c4462a; font-size: 13px; }
+  #bar { position: fixed; top: 8px; right: 8px; opacity: .15; transition: opacity .2s; }
+  #bar:hover { opacity: 1; }
+  #sound { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); padding: 6px 14px; border-radius: 8px; background: rgba(40, 20, 8, .9); border: 1px solid #ff6a00; font-size: 13px; display: none; }
+  .key { display: inline-block; padding: 0 6px; border: 1px solid #888; border-radius: 4px; font-size: 12px; }
+  #status { position: fixed; left: 0; right: 0; bottom: 40%; text-align: center; color: #aaa; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+<div id="status">Loading...</div>
+<div id="sound">Sound is off: click or press any key</div>
+<div id="bar"><button id="b-roms">ROMs</button><button id="b-fs">Fullscreen</button></div>
+
+<div id="overlay">
+  <div class="panel">
+    <h1>NBA JAM Recomp</h1>
+    <div class="dim">Midway's NBA JAM arcade saga in the browser. No game data is included: add your own ROM ZIPs.</div>
+    <p><b>ROMs</b> (stored in this browser only)</p>
+    <ul id="roms"><li class="dim">none yet</li></ul>
+    <label class="btn">Add ROM ZIPs...<input id="file" type="file" multiple accept=".zip,.bin" hidden></label>
+    <span class="dim">or drop them on the page</span>
+    <p><b>Gamepads</b> <span class="dim">(press a button on each pad so the browser reports it; up to 4 players)</span></p>
+    <div id="env"></div>
+    <ul id="pads"><li class="dim">no pad reported yet</li></ul>
+    <p class="dim">Menu: Esc / F1 / P, or Back+Start on a pad. Players take pads in the order they connect.
+      A pad the browser does not recognise may have its buttons in the wrong place: set it up once in
+      Menu &gt; Controls &gt; Pad layout (kept for that pad model).</p>
+    <button class="go" id="b-play">Play</button>
+    <span class="dim">or <span class="key">Enter</span>, or <span class="key">A</span> / <span class="key">Start</span> on a pad
+      (sound needs a click or a key: browsers do not count pad buttons)</span>
+  </div>
+</div>
+
+<script>
+  var overlay = document.getElementById('overlay'), statusEl = document.getElementById('status');
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: function (t) { console.log(t); },
+    printErr: function (t) { console.warn(t); },
+    setStatus: function (t) { statusEl.textContent = t; statusEl.style.display = t ? 'block' : 'none'; },
+    onRuntimeInitialized: function () { refreshRoms(); showUrlErrors(); },
+    nbaStartHeld: true,                 // the panel is open: pads do not reach the game yet
+  };
+
+  function showUrlErrors() {
+    var errs = Module.nbaUrlErrors || [];
+    if (!errs.length) return;
+    var d = document.createElement('div');
+    d.className = 'alert';
+    d.textContent = 'Could not download: ' + errs.join(';  ');
+    document.getElementById('roms').before(d);
+  }
+  function resumeSound() {
+    var ac = Module.SDL2 && Module.SDL2.audioContext;
+    if (ac && ac.state === 'suspended') ac.resume();
+  }
+  function overlayOpen() { return !overlay.classList.contains('hidden'); }
+  function play() {
+    overlay.classList.add('hidden');
+    if (Module.nbaHoldPads) Module.nbaHoldPads(false);
+    Module.canvas.focus();
+  }
+  function openOverlay() {
+    refreshRoms();
+    overlay.classList.remove('hidden');
+    if (Module.nbaHoldPads) Module.nbaHoldPads(true);
+  }
+
+  function refreshRoms() {
+    var ul = document.getElementById('roms'), list = Module.nbaListRoms ? Module.nbaListRoms() : [];
+    ul.innerHTML = '';
+    if (!list.length) { ul.innerHTML = '<li class="dim">none yet</li>'; return; }
+    list.forEach(function (r) {
+      var li = document.createElement('li'), b = document.createElement('button');
+      li.textContent = r.name + '  (' + (r.size / 1048576).toFixed(1) + ' MB)';
+      b.textContent = 'remove';
+      b.onclick = function () { Module.nbaRemoveRom(r.name); refreshRoms(); };
+      li.appendChild(b); ul.appendChild(li);
+    });
+  }
+  async function addRoms(files) {
+    if (!files || !files.length || !Module.nbaAddRoms) return;
+    await Module.nbaAddRoms(Array.from(files));
+    refreshRoms();
+  }
+  document.getElementById('file').onchange = function (e) { addRoms(e.target.files); e.target.value = ''; };
+  document.addEventListener('dragover', function (e) { e.preventDefault(); });
+  document.addEventListener('drop', function (e) { e.preventDefault(); addRoms(e.dataTransfer.files); });
+
+  // the click is also the user gesture that lets the page play sound (a gamepad button is not)
+  document.getElementById('b-play').onclick = function () { resumeSound(); play(); };
+  document.getElementById('b-roms').onclick = openOverlay;
+
+  // any click or key is a user gesture: use it to start sound if the panel was dismissed with a pad
+  ['pointerdown', 'keydown'].forEach(function (t) { window.addEventListener(t, resumeSound, true); });
+
+  // keyboard while the panel is open: Enter / Space = Play; no key reaches the game (it listens
+  // on window too, and this capture listener was registered first)
+  window.addEventListener('keydown', function (e) {
+    if (!overlayOpen()) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); resumeSound(); play(); }
+    e.stopImmediatePropagation();
+  }, true);
+
+  // pads while the panel is open: A or Start (any button on a pad the browser does not
+  // recognise) = Play, on release, so the press does not also reach the game
+  var padDown = {}, padArmed = false;
+  (function watchPads() {
+    if (overlayOpen() && Module.nbaRawGamepads) {
+      var pads = Module.nbaRawGamepads(), any = false;
+      for (var i = 0; i < pads.length; i++) {
+        var p = pads[i];
+        if (!p || !p.connected) continue;
+        for (var b = 0; b < p.buttons.length; b++) {
+          var on = typeof p.buttons[b] === 'number' ? p.buttons[b] > 0.5 : p.buttons[b].pressed, k = i + ':' + b;
+          if (on) any = true;
+          if (on && !padDown[k] && (p.mapping !== 'standard' || b === 0 || b === 9)) padArmed = true;
+          padDown[k] = on;
+        }
+      }
+      if (padArmed && !any) { padArmed = false; play(); }
+    }
+    requestAnimationFrame(watchPads);
+  })();
+
+  // dismissed with a pad: sound stays off until a click or a key
+  setInterval(function () {
+    var ac = Module.SDL2 && Module.SDL2.audioContext;
+    document.getElementById('sound').style.display = !overlayOpen() && ac && ac.state === 'suspended' ? 'block' : 'none';
+  }, 500);
+  document.getElementById('b-fs').onclick = function () { (document.documentElement.requestFullscreen || function () {}).call(document.documentElement); Module.canvas.focus(); };
+
+  // things that stop the Gamepad API from working at all
+  (function () {
+    var env = document.getElementById('env'), msgs = [];
+    if (!window.isSecureContext)
+      msgs.push('This page is not in a secure context (https or localhost), so the browser hides gamepads.');
+    if (!navigator.getGamepads)
+      msgs.push('This browser does not offer the Gamepad API here. In Firefox it is off with privacy.resistFingerprinting ' +
+                'or dom.gamepad.enabled=false; in an iframe the page needs allow="gamepad".');
+    env.innerHTML = msgs.map(function (m) { return '<div class="alert">' + m + '</div>'; }).join('');
+  })();
+
+  // what the browser reports about each pad (the game assigns players in connection order)
+  var lastPads = '';
+  setInterval(function () {
+    var info = Module.nbaPadInfo ? Module.nbaPadInfo() : [], key = JSON.stringify(info);
+    if (key === lastPads) return;
+    lastPads = key;
+    var ul = document.getElementById('pads');
+    if (!info.length) { ul.innerHTML = '<li class="dim">no pad reported yet</li>'; return; }
+    ul.innerHTML = '';
+    info.forEach(function (p, n) {
+      var li = document.createElement('li'), b = document.createElement('b');
+      b.textContent = n + 1;
+      li.appendChild(b);
+      li.appendChild(document.createTextNode(p.id + (p.standard ? '  (recognised)' :
+        '  - not recognised by this browser: in the game, Menu > Controls > Pad layout')));
+      if (!p.standard) li.className = 'warn';
+      ul.appendChild(li);
+    });
+  }, 300);
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

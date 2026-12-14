@@ -120,6 +120,13 @@ libstdc++ linked statically). The release workflow (`.github/workflows/release.y
 with every audio / video back-end on Ubuntu 22.04 (glibc 2.35+), the Windows build with
 MinGW-w64, the recompiler for both, a static emu2, and publishes the packages.
 
+## Browser build (WebAssembly)
+
+`make web` (with [emsdk](https://emscripten.org) 7.0.5 active) builds the application with
+Emscripten and SDL2 into `dist/web/`: the launcher, menus, shaders and games in a browser, with
+up to 4 players on gamepads (Gamepad API) and ROM ZIPs uploaded once and kept in IndexedDB.
+Online play and recompiled modules are not part of this build. See [web/README.md](web/README.md).
+
 ## Building the games from source
 
 Needs bash, python3 and emu2 with `tools/emu2-ems.patch` (Linux, or WSL on Windows):

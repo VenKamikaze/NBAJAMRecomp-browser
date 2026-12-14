@@ -2,6 +2,7 @@
 #include "gl_present.h"
 #include "shaders.h"
 #include <algorithm>
+#include <cstddef>
 #include <vector>
 
 // minimal GL definitions (no system GL headers needed)
@@ -45,6 +46,9 @@ typedef void GLvoid;
 #define GL_BLEND 0x0BE2
 #define GL_ONE 1
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
+#define GL_ARRAY_BUFFER 0x8892
+#define GL_STATIC_DRAW 0x88E4
+typedef ptrdiff_t GLsizeiptr;
 
 #define GLFUNCS \
 	F(void, glGenTextures, (GLsizei, GLuint *)) \
@@ -82,7 +86,11 @@ typedef void GLvoid;
 	F(void, glActiveTexture, (GLenum)) \
 	F(void, glEnable, (GLenum)) \
 	F(void, glDisable, (GLenum)) \
-	F(void, glBlendFunc, (GLenum, GLenum))
+	F(void, glBlendFunc, (GLenum, GLenum)) \
+	F(void, glGenBuffers, (GLsizei, GLuint *)) \
+	F(void, glDeleteBuffers, (GLsizei, const GLuint *)) \
+	F(void, glBindBuffer, (GLenum, GLuint)) \
+	F(void, glBufferData, (GLenum, GLsizeiptr, const GLvoid *, GLenum))
 
 #define F(ret, name, args) typedef ret (APIENTRY *PFN_##name) args; static PFN_##name p_##name;
 GLFUNCS
@@ -144,11 +152,17 @@ bool gl_presenter::init(SDL_Window *win, std::string &err)
 	if (!m_ctx) { err = SDL_GetError(); return false; }
 	SDL_GL_MakeCurrent(win, m_ctx);
 	if (!load_gl(err)) { shutdown(); return false; }
+#ifndef __EMSCRIPTEN__
 	SDL_GL_SetSwapInterval(0);      // the game paces itself (~54.7 Hz)
+#endif
 
 	// desktop GL 2.1 takes GLSL 1.10; GLES/ANGLE contexts take GLSL ES 1.00
 	const char *versions[2] = { "#version 110\n", "#version 100\n" };
+#ifdef __EMSCRIPTEN__
+	int vi = 1;                     // WebGL 1 = GLSL ES 1.00
+#else
 	int vi = 0;
+#endif
 	for (int i = 0; i < kNumShaders; i++)
 	{
 		std::string e;
@@ -202,6 +216,11 @@ bool gl_presenter::init(SDL_Window *win, std::string &err)
 	}
 	p_glGenTextures(1, &m_tex);
 	p_glGenTextures(1, &m_uitex);
+	// the quad lives in a buffer object: WebGL has no client-side vertex arrays
+	static const float kQuadData[] = { -1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0 };
+	p_glGenBuffers(1, &m_vbo);
+	p_glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
+	p_glBufferData(GL_ARRAY_BUFFER, sizeof(kQuadData), kQuadData, GL_STATIC_DRAW);
 	m_ok = true;
 	return true;
 }
@@ -214,16 +233,15 @@ void gl_presenter::shutdown()
 		if (m_ui_prog && p_glDeleteProgram) p_glDeleteProgram(m_ui_prog);
 		if (m_tex && p_glDeleteTextures) p_glDeleteTextures(1, &m_tex);
 		if (m_uitex && p_glDeleteTextures) p_glDeleteTextures(1, &m_uitex);
+		if (m_vbo && p_glDeleteBuffers) p_glDeleteBuffers(1, &m_vbo);
 		SDL_GL_DeleteContext(m_ctx);
 	}
 	m_ctx = nullptr;
 	m_nprog = 0;
-	m_tex = m_uitex = m_ui_prog = 0;
+	m_tex = m_uitex = m_ui_prog = m_vbo = 0;
 	m_tw = m_th = m_uw = m_uh = 0;
 	m_ok = false;
 }
-
-static const float kQuad[] = { -1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0 };
 
 void gl_presenter::present(const uint32_t *px, int w, int h, int shader, bool integer, float scan_strength, float aspect,
                            const uint32_t *ui, int uw, int uh)
@@ -263,8 +281,9 @@ void gl_presenter::present(const uint32_t *px, int w, int h, int shader, bool in
 			p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w2, h2, GL_RGBA, GL_UNSIGNED_BYTE, conv.data());
 	};
 	auto quad = [&]() {
-		p_glVertexAttribPointer(0, 2, GL_FLOAT, 0, 16, kQuad);
-		p_glVertexAttribPointer(1, 2, GL_FLOAT, 0, 16, kQuad + 2);
+		p_glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
+		p_glVertexAttribPointer(0, 2, GL_FLOAT, 0, 16, (const GLvoid *)0);
+		p_glVertexAttribPointer(1, 2, GL_FLOAT, 0, 16, (const GLvoid *)8);
 		p_glEnableVertexAttribArray(0);
 		p_glEnableVertexAttribArray(1);
 		p_glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);

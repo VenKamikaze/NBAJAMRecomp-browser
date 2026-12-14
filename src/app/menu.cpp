@@ -23,7 +23,7 @@ enum
 	R_RESUME, R_RESET, R_SHOT, R_TEST, R_LAUNCHER, R_QUIT,
 	R_CHEAT,
 	R_SHADER, R_SCAN, R_ASPECT, R_INTEGER, R_FULL, R_VOLUME,
-	R_PLAYER, R_BIND, R_HK_MENU, R_HK_SHADER, R_RESET_KEYS,
+	R_PLAYER, R_BIND, R_HK_MENU, R_HK_SHADER, R_RESET_KEYS, R_PAD_LAYOUT, R_PAD_FORGET,
 	R_FREE, R_FOUR, R_CLIPS, R_COUNTRY,
 	R_LANG, R_ROMDIR, R_RESCAN, R_RECOMP, R_ABOUT,
 	R_NONE
@@ -145,7 +145,9 @@ std::vector<app::row> app::page_rows(int page)
 			add(R_SHOT, K_ACTION, tr("Captura de pantalla", "Screenshot"), tr("Guarda la imagen en la carpeta 'screenshots' (F12).", "Saves the picture in the 'screenshots' folder (F12)."));
 			add(R_LAUNCHER, K_ACTION, m_net_game ? tr("Salir de la partida en red", "Leave the online game") : tr("Volver al lanzador", "Back to the launcher"),
 			    tr("Guarda la CMOS (puntuaciones, ajustes) y vuelve a la lista de juegos.", "Saves the CMOS (scores, settings) and goes back to the game list."));
+#ifndef __EMSCRIPTEN__
 			add(R_QUIT, K_ACTION, tr("Salir al escritorio", "Quit to desktop"), tr("Guarda todo y cierra el programa.", "Saves everything and closes the program."));
+#endif
 			break;
 		case P_CHEATS:
 		{
@@ -176,6 +178,16 @@ std::vector<app::row> app::page_rows(int page)
 			add(R_PLAYER, K_CHOICE, tr("Jugador", "Player"), tr("Teclas de cada jugador (hasta 4). El mando es comun: el primer mando es el J1, el segundo el J2...",
 			                                                     "Keys of each player (up to 4). The pad layout is shared: the first pad is P1, the second P2..."),
 			    std::string(tr("Jugador ", "Player ")) + std::to_string(m_ctrl_player + 1));
+			add(R_PAD_LAYOUT, K_ACTION, tr("Distribucion del mando", "Pad layout"),
+			    std::string(tr("Mando del jugador ", "Pad of player ")) + std::to_string(m_ctrl_player + 1) +
+			    tr(": A / Intro y pulsa cada boton que se pida. Para mandos que el navegador o SDL no reconocen (botones cambiados, la cruceta no responde). "
+			       "Se guarda para ese modelo de mando.",
+			       ": A / Enter, then press each button it asks for. For pads the browser or SDL does not recognise (buttons swapped, the d-pad does nothing). "
+			       "Saved for that pad model."),
+			    pad_layout_state(m_ctrl_player));
+			if (m_pads[m_ctrl_player] && m_cfg.pad_layouts.count(pad_guid(m_pads[m_ctrl_player])))
+				add(R_PAD_FORGET, K_ACTION, tr("Olvidar la distribucion del mando", "Forget the pad layout"),
+				    tr("Vuelve a la distribucion que trae el navegador / SDL.", "Back to the layout the browser / SDL provides."));
 			for (int a = 0; a < ACT_COUNT; a++)
 			{
 				row x;
@@ -210,18 +222,22 @@ std::vector<app::row> app::page_rows(int page)
 		{
 			add(R_LANG, K_CHOICE, "Idioma / Language", tr("Idioma de los menus.", "Language of the menus."),
 			    m_cfg.lang < 0 ? tr("Automatico", "Automatic") : m_cfg.lang == 0 ? "Castellano" : "English");
+#ifndef __EMSCRIPTEN__
 			add(R_ROMDIR, K_CHOICE, tr("Carpeta de ROMs extra", "Extra ROM folder"),
 			    tr("A / Intro para escribirla (Ctrl+V pega). La carpeta roms/ junto al programa se mira siempre; tambien subcarpetas y ZIP.",
 			       "A / Enter to type it (Ctrl+V pastes). The roms/ folder next to the program is always searched; sub-folders and ZIPs too."),
 			    m_cfg.rom_dir.empty() ? tr("(ninguna)", "(none)") : m_cfg.rom_dir);
+#endif
 			int found = 0, rc = 0;
 			for (size_t i = 0; i < m_avail.size(); i++) { found += m_avail[i]; rc += m_has_rc[i]; }
 			add(R_RESCAN, K_ACTION, tr("Volver a buscar las ROMs", "Search the ROMs again"), tr("Tras copiar ROMs o generar modulos recompilados.", "After copying ROMs or building recompiled modules."),
 			    std::to_string(found) + " / " + std::to_string(m_avail.size()));
+#ifndef __EMSCRIPTEN__
 			add(R_RECOMP, K_INFO, tr("Juegos recompilados", "Recompiled games"),
 			    tr("build_recomp.sh (Linux / SteamOS) o RECOMPILAR_RECOMPILE.bat (Windows) los generan desde tus ROMs.",
 			       "build_recomp.sh (Linux / SteamOS) or RECOMPILAR_RECOMPILE.bat (Windows) build them from your ROMs."),
 			    std::to_string(rc) + " / " + std::to_string(m_avail.size()));
+#endif
 			add(R_ABOUT, K_ACTION, tr("Acerca de NBA JAM Recomp", "About NBA JAM Recomp"), tr("Creditos y licencias.", "Credits and licences."));
 			break;
 		}
@@ -284,6 +300,8 @@ void app::row_activate(const row &r)
 			m_capture_player = m_ctrl_player;
 			m_capture_until = SDL_GetTicks() + 6000;
 			break;
+		case R_PAD_LAYOUT: layout_start(m_ctrl_player); break;
+		case R_PAD_FORGET: layout_forget(m_ctrl_player); m_row = 1; break;
 		case R_RESET_KEYS: m_cfg.reset_keys(); m_cfg.reset_pad(); message(tr("Controles restablecidos", "Controls reset"), 1800); break;
 		case R_ROMDIR: m_edit_field = 2; m_edit = m_cfg.rom_dir; SDL_StartTextInput(); break;
 		case R_RESCAN: refresh_availability(); message(tr("ROMs buscadas de nuevo", "ROMs searched again"), 1800); break;
@@ -357,13 +375,28 @@ void app::ui_key(int k)
 	}
 }
 
+// launcher entries after the games
+enum { LI_NET, LI_SETTINGS, LI_ABOUT, LI_QUIT };
+static const std::vector<int> &launcher_items()
+{
+#ifdef __EMSCRIPTEN__
+	static const std::vector<int> v = { LI_SETTINGS, LI_ABOUT };   // browser: no online play, no quit
+#else
+	static const std::vector<int> v = { LI_NET, LI_SETTINGS, LI_ABOUT, LI_QUIT };
+#endif
+	return v;
+}
+
 void app::launcher_key(int k)
 {
-	int ng = int(game_list().size()), n = ng + 4;      // games + online, settings, about, quit
+	const auto &items = launcher_items();
+	int ng = int(game_list().size()), n = ng + int(items.size());
+	bool has_net = std::find(items.begin(), items.end(), int(LI_NET)) != items.end();
 	if (k == UK_UP) m_sel = (m_sel + n - 1) % n;
 	if (k == UK_DOWN) m_sel = (m_sel + 1) % n;
-	if (k == UK_BACK) { if (m_sel == n - 1) m_quit = true; else m_sel = n - 1; }
-	if (k == UK_NET || (k == UK_OK && m_sel == ng))
+	int item = m_sel >= ng && m_sel < n ? items[size_t(m_sel - ng)] : -1;
+	if (k == UK_BACK) { if (item == LI_QUIT) m_quit = true; else m_sel = n - 1; }
+	if ((k == UK_NET && has_net) || (k == UK_OK && item == LI_NET))
 	{
 		m_screen = screen::net;
 		m_net_row = 0;
@@ -376,9 +409,9 @@ void app::launcher_key(int k)
 		if (m_avail[size_t(m_sel)]) start_game(m_sel);
 		else message(m_why[size_t(m_sel)], 6000);
 	}
-	else if (m_sel == ng + 1) { m_screen = screen::settings; m_page = 0; m_row = 0; m_scroll = 0; }
-	else if (m_sel == ng + 2) m_screen = screen::about;
-	else m_quit = true;
+	else if (item == LI_SETTINGS) { m_screen = screen::settings; m_page = 0; m_row = 0; m_scroll = 0; }
+	else if (item == LI_ABOUT) m_screen = screen::about;
+	else if (item == LI_QUIT) m_quit = true;
 }
 
 void app::pages_key(int k)
@@ -490,12 +523,14 @@ void app::draw_footer(ui_canvas &c, bool tabs)
 {
 	float S = c.S, y = c.h - 50 * S;
 	c.fill_v(0, y - 10 * S, float(c.w), 60 * S, 0, kBlack, 0, kBlack, 0.6f);
-	bool pad = !m_pads.empty();
+	bool pad = pad_count() > 0;
 	float x = 36 * S;
 	chip(c, x, y, pad ? "A" : tr("Intro", "Enter"), tr("Aceptar", "Accept"));
 	chip(c, x, y, pad ? "B" : "Esc", tr("Volver", "Back"));
 	if (tabs) { chip(c, x, y, pad ? "LB / RB" : "Tab", tr("Pestana", "Tab")); chip(c, x, y, pad ? tr("Izq / Der", "Left / Right") : "< >", tr("Cambiar", "Change")); }
+#ifndef __EMSCRIPTEN__
 	else if (m_screen == screen::launcher) chip(c, x, y, pad ? "Y" : "N", tr("Juego en red", "Online game"));
+#endif
 }
 
 void app::draw_backdrop(ui_canvas &c, bool over_game)
@@ -643,12 +678,13 @@ void app::draw_launcher(ui_canvas &c)
 		}
 	}
 	y += 8 * S;
-	const char *items[4] = { tr("Juego en red", "Online game"), tr("Ajustes", "Settings"), tr("Acerca de", "About"), tr("Salir", "Quit") };
-	for (int i = 0; i < 4; i++, y += 34 * S)
+	const char *labels[4] = { tr("Juego en red", "Online game"), tr("Ajustes", "Settings"), tr("Acerca de", "About"), tr("Salir", "Quit") };
+	const auto &items = launcher_items();
+	for (int i = 0; i < int(items.size()); i++, y += 34 * S)
 	{
 		bool s = m_sel == ng + i;
 		if (s) { c.fill_h(x - 22 * S, y - 2 * S, 360 * S, 36 * S, 8 * S, kAccent, 0.4f * pulse, kAccent, 0.0f); c.fill(x - 22 * S, y - 2 * S, 5 * S, 36 * S, 2.5f * S, kAccent, 1); }
-		c.text(F_BODY, 26 * S, x, y, items[i], s ? kWhite : kText, s ? 1 : 0.85f);
+		c.text(F_BODY, 26 * S, x, y, labels[items[size_t(i)]], s ? kWhite : kText, s ? 1 : 0.85f);
 	}
 
 	if (card)
@@ -664,7 +700,9 @@ void app::draw_launcher(ui_canvas &c)
 			{ tr("Juegos", "Games"), std::to_string(found) + " / " + std::to_string(ng) + tr(" con ROMs", " with ROMs"), found > 0 },
 			{ tr("Codigo", "Code"), gsel ? (m_has_rc[size_t(gi)] ? tr("recompilado (C++)", "recompiled (C++)") : tr("interprete", "interpreter"))
 			                             : std::to_string(rc) + tr(" recompilados", " recompiled"), gsel ? bool(m_has_rc[size_t(gi)]) : rc > 0 },
-			{ tr("Mando", "Gamepad"), m_pads.empty() ? tr("no conectado", "not connected") : SDL_GameControllerName(m_pads[0]) ? SDL_GameControllerName(m_pads[0]) : "?", !m_pads.empty() },
+			{ tr("Mando", "Gamepad"), !pad_count() ? tr("no conectado", "not connected")
+			                          : pad_count() > 1 ? std::to_string(pad_count()) + tr(" mandos conectados", " pads connected")
+			                          : SDL_GameControllerName(first_pad()) ? SDL_GameControllerName(first_pad()) : "?", pad_count() > 0 },
 			{ tr("Video", "Video"), std::string(m_gl.ok() ? "OpenGL  ·  " : "SDL  ·  ") + shader_name(m_cfg.shader), m_gl.ok() },
 			{ tr("Version", "Version"), app_version(), true },
 		};
@@ -805,7 +843,29 @@ void app::draw_pages(ui_canvas &c)
 			c.fill(bx + 40 * S, by + bh - 22 * S, (bw - 80 * S) * float(m_capture_until - SDL_GetTicks()) / 6000.0f, 4 * S, 2 * S, kAccent, 0.8f);
 		}
 	}
+	if (ui_layout()) draw_layout(c);
 	draw_footer(c, true);
+}
+
+// pad layout setup: one prompt per step
+void app::draw_layout(ui_canvas &c)
+{
+	float S = c.S, W = float(c.w);
+	float bw = std::min(W - 120 * S, 820 * S), bh = 270 * S, bx = (W - bw) / 2, by = (c.h - bh) / 2;
+	c.fill(0, 0, W, float(c.h), 0, kBlack, 0.55f);
+	panel(c, bx, by, bw, bh);
+	SDL_GameController *gc = m_pads[std::clamp(m_lay_slot, 0, 3)];
+	c.text(F_HEAD, 26 * S, bx + 28 * S, by + 20 * S, std::string(tr("DISTRIBUCION DEL MANDO  ·  J", "PAD LAYOUT  ·  P")) + std::to_string(m_lay_slot + 1), kAccent);
+	c.text(F_BODY, 20 * S, bx + bw - 28 * S, by + 26 * S, std::to_string(m_lay_step + 1) + " / " + std::to_string(layout_step_count()), kDim, 1, 2);
+	const char *jn = gc ? SDL_JoystickName(SDL_GameControllerGetJoystick(gc)) : nullptr;
+	c.text(F_BODY, 19 * S, bx + 28 * S, by + 60 * S, jn ? jn : "", kDim);
+	c.text(F_BODY, 22 * S, bx + bw / 2, by + 98 * S, tr("Pulsa:", "Press:"), kText, 0.85f, 1);
+	c.text(F_HEAD, 32 * S, bx + bw / 2, by + 128 * S, layout_step_prompt(m_lay_step), kWhite, 1, 1);
+	c.text(F_BODY, 19 * S, bx + bw / 2, by + 196 * S, tr("Si no lo tiene, espera o pulsa Retroceso: se salta   ·   Esc: cancelar",
+	                                                      "Not on this pad? Wait or press Backspace to skip   ·   Esc: cancel"), kDim, 1, 1);
+	u32 now = SDL_GetTicks();
+	float left = m_lay_until > now ? float(m_lay_until - now) / 8000.0f : 0;
+	c.fill(bx + 40 * S, by + bh - 24 * S, (bw - 80 * S) * std::min(left, 1.0f), 4 * S, 2 * S, kAccent, 0.8f);
 }
 
 void app::draw_net(ui_canvas &c)

@@ -22,3 +22,5 @@ dist/NBAJamRecomp/NBAJamRecomp
 *.miss
 /rc_*
 tools/zig/
+# browser build output (make web)
+/dist/web/
