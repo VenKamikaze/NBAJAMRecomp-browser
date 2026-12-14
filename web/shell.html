@@ -49,7 +49,8 @@
     <p><b>Gamepads</b> <span class="dim">(press a button on each pad so the browser reports it; up to 4 players)</span></p>
     <div id="env"></div>
     <ul id="pads"><li class="dim">no pad reported yet</li></ul>
-    <p class="dim">Menu: Esc / F1 / P, or Back+Start on a pad. Players take pads in the order they connect.
+    <p class="dim">Menu: Esc / F1 / P, or Back+Start on a pad. Players take pads in the order they connect;
+      to give a pad to another player: Menu &gt; Controls &gt; Pad of player N.
       A pad the browser does not recognise may have its buttons in the wrong place: set it up once in
       Menu &gt; Controls &gt; Pad layout (kept for that pad model).</p>
     <p><b>Online</b> <span class="dim">(rooms on a vnet relay: host one in the game, Online game &gt; Host a room, then share the code or the Invite link)</span><br>
@@ -204,22 +205,35 @@
     env.innerHTML = msgs.map(function (m) { return '<div class="alert">' + m + '</div>'; }).join('');
   })();
 
-  // what the browser reports about each pad (the game assigns players in connection order)
+  // the pads: the player the game gave each one (Module.nbaPadSlots, one name per player) and
+  // what the browser reports about it (whether it knows the buttons)
   var lastPads = '';
   setInterval(function () {
-    var info = Module.nbaPadInfo ? Module.nbaPadInfo() : [], key = JSON.stringify(info);
+    var info = Module.nbaPadInfo ? Module.nbaPadInfo() : [], slots = Module.nbaPadSlots || [];
+    var key = JSON.stringify([info, slots]);
     if (key === lastPads) return;
     lastPads = key;
     var ul = document.getElementById('pads');
     if (!info.length) { ul.innerHTML = '<li class="dim">no pad reported yet</li>'; return; }
     ul.innerHTML = '';
-    info.forEach(function (p, n) {
+    var left = info.slice(), rows = [];
+    // the game's name is the browser's id cut to 63 bytes; identical pads share a name and are
+    // told apart by order, which is enough for the label
+    slots.forEach(function (name, n) {
+      if (!name) return;
+      var k = left.findIndex(function (p) { return p.id === name || p.id.indexOf(name) === 0; });
+      var pad = k >= 0 ? left.splice(k, 1)[0] : null;
+      rows.push({ tag: n + 1, id: pad ? pad.id : name, pad: pad });
+    });
+    left.forEach(function (p) { rows.push({ tag: '-', id: p.id, pad: p, waiting: true }); });
+    rows.forEach(function (r) {
       var li = document.createElement('li'), b = document.createElement('b');
-      b.textContent = n + 1;
+      b.textContent = r.tag;
       li.appendChild(b);
-      li.appendChild(document.createTextNode(p.id + (p.standard ? '  (recognised)' :
-        '  - not recognised by this browser: in the game, Menu > Controls > Pad layout')));
-      if (!p.standard) li.className = 'warn';
+      var std = !r.pad || r.pad.standard;
+      li.appendChild(document.createTextNode(r.id + (r.waiting ? '  (no player yet: press a button on it)' : '') +
+        (std ? (r.pad ? '  (recognised)' : '') : '  - not recognised by this browser: in the game, Menu > Controls > Pad layout')));
+      if (!std) li.className = 'warn';
       ul.appendChild(li);
     });
   }, 300);

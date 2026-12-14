@@ -35,8 +35,14 @@ fullscreen"`.
    like `roms/` on the desktop (MAME sets or the ZIPs of the public source repositories).
 2. **Press a button on each pad.** Browsers only report a gamepad to a page after one of its
    buttons is pressed while the page has focus. Pads take players 1-4 in the order they show
-   up, and a pad keeps its player number until it is disconnected (a toast says which). The
-   start panel lists each pad and whether this browser recognises it.
+   up, and a pad keeps its player number until it is disconnected (a toast says which) or
+   moved. The start panel lists each pad, its player and whether this browser recognises it.
+   **Another player for a pad:** Menu > Controls > **Pad of player N**. Left / right trades
+   the pads of player N and the player before / after it (the pad buzzes, where the browser
+   allows rumble); **A** / Enter, then a button on any pad, gives that pad to player N, and
+   whoever had player N takes the other pad. A pad that is unplugged and plugged back in this
+   session (same model) gets its player back if it is still free. In an online game you play
+   with player 1's pad and keys.
    If a pad is **not recognised** (buttons in the wrong place, the d-pad does nothing), set it
    up once: Menu > Controls > Player N > **Pad layout**, then press each button it asks for
    (wait or Backspace to skip one, Esc to cancel). The layout is saved for that pad model.
@@ -175,7 +181,7 @@ also reads and answers datagrams at once instead of waiting for the next animati
 | Files | folder next to the program | `/nbajam`, an IDBFS folder (`web/pre.js`) |
 
 All browser-only code is under `#ifdef __EMSCRIPTEN__`; the Windows and Linux builds are
-unchanged apart from the fixed player slots for pads.
+unchanged apart from the pad-to-player assignment, which both builds share.
 
 ## Verified
 
@@ -214,6 +220,10 @@ unchanged apart from the fixed player slots for pads.
   game start, four players joining with Start (and two players with pads 1 and 3 only: slots 2
   and 4 still show "PRESS START"), the pause menu with Back+Start on pad 3, and ROMs + NVRAM
   still there after a reload.
+* Pad assignment, headless Chromium with two mocked pads: trading P1/P2 and moving a pad to P3
+  with left / right, "press a button" hand-over, the menu still answering afterwards, an
+  unplugged pad returning to its player, the start panel listing each pad under the right
+  player; and with one pad moved to player 2 before the game, its Start joins player 2's panel.
 
 ## Not verified yet / known limits
 

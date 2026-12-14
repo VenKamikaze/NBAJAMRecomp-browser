@@ -23,7 +23,7 @@ enum
 	R_RESUME, R_RESET, R_SHOT, R_TEST, R_LAUNCHER, R_QUIT,
 	R_CHEAT,
 	R_SHADER, R_SCAN, R_ASPECT, R_INTEGER, R_FULL, R_VOLUME,
-	R_PLAYER, R_BIND, R_HK_MENU, R_HK_SHADER, R_RESET_KEYS, R_PAD_LAYOUT, R_PAD_FORGET,
+	R_PAD_SLOT, R_PLAYER, R_BIND, R_HK_MENU, R_HK_SHADER, R_RESET_KEYS, R_PAD_LAYOUT, R_PAD_FORGET,
 	R_FREE, R_FOUR, R_CLIPS, R_COUNTRY,
 	R_LANG, R_ROMDIR, R_RESCAN, R_RECOMP, R_ABOUT,
 	R_NONE
@@ -35,7 +35,7 @@ struct app::row
 	std::string label, value, help;
 	bool on = false;
 	float frac = 0;
-	int act = -1;                        // R_BIND: action; R_CHEAT: cheat index
+	int act = -1;                        // R_BIND: action; R_CHEAT: cheat index; R_PAD_SLOT: player
 	std::string k1, k2;                  // R_BIND: keyboard key / pad input
 };
 
@@ -175,8 +175,19 @@ std::vector<app::row> app::page_rows(int page)
 			break;
 		case P_CONTROLS:
 		{
-			add(R_PLAYER, K_CHOICE, tr("Jugador", "Player"), tr("Teclas de cada jugador (hasta 4). El mando es comun: el primer mando es el J1, el segundo el J2...",
-			                                                     "Keys of each player (up to 4). The pad layout is shared: the first pad is P1, the second P2..."),
+			// which pad is which player's
+			for (int p = 0; p < 4; p++)
+			{
+				std::string name = pad_label(p);
+				row *x = add(R_PAD_SLOT, K_CHOICE, std::string(tr("Mando del jugador ", "Pad of player ")) + std::to_string(p + 1),
+				    std::string(tr("Izquierda / derecha: cambia el mando con el jugador anterior / siguiente. A / Intro: pulsa un boton del mando que quieres para el jugador ",
+				                   "Left / right: trade pads with the previous / next player. A / Enter, then press a button on the pad you want for player ")) +
+				    std::to_string(p + 1) + "." + (m_net_game ? tr(" En red juegas con el mando y las teclas del jugador 1.", " Online you play with player 1's pad and keys.") : ""),
+				    name.empty() ? tr("(ninguno)", "(none)") : name);
+				x->act = p;
+			}
+			add(R_PLAYER, K_CHOICE, tr("Jugador", "Player"), tr("Teclas de cada jugador (hasta 4). Los botones del mando son los mismos para todos los mandos.",
+			                                                     "Keys of each player (up to 4). The pad buttons are the same for every pad."),
 			    std::string(tr("Jugador ", "Player ")) + std::to_string(m_ctrl_player + 1));
 			add(R_PAD_LAYOUT, K_ACTION, tr("Distribucion del mando", "Pad layout"),
 			    std::string(tr("Mando del jugador ", "Pad of player ")) + std::to_string(m_ctrl_player + 1) +
@@ -257,6 +268,14 @@ void app::row_change(const row &r, int d)
 		case R_FULL: m_cfg.fullscreen = d ? d > 0 : !m_cfg.fullscreen; apply_fullscreen(); break;
 		case R_VOLUME: m_cfg.volume = std::clamp(m_cfg.volume + 0.1f * fwd, 0.0f, 1.0f); if (!d && m_cfg.volume >= 0.99f) m_cfg.volume = 0; break;
 		case R_PLAYER: m_ctrl_player = (m_ctrl_player + fwd + 4) % 4; break;
+		case R_PAD_SLOT:
+		{
+			// the pad moves and the cursor goes with it
+			int to = (r.act + fwd + 4) % 4;
+			pad_swap(r.act, to);
+			m_row += to - r.act;
+			break;
+		}
 		case R_HK_MENU: m_cfg.hk_menu = (m_cfg.hk_menu + fwd + HKM_COUNT) % HKM_COUNT; break;
 		case R_HK_SHADER: m_cfg.hk_shader = (m_cfg.hk_shader + fwd + HKS_COUNT) % HKS_COUNT; break;
 		case R_TEST: m_test = d ? d > 0 : !m_test; break;
@@ -301,7 +320,8 @@ void app::row_activate(const row &r)
 			m_capture_until = SDL_GetTicks() + 6000;
 			break;
 		case R_PAD_LAYOUT: layout_start(m_ctrl_player); break;
-		case R_PAD_FORGET: layout_forget(m_ctrl_player); m_row = 1; break;
+		case R_PAD_FORGET: layout_forget(m_ctrl_player); m_row = 5; break;   // back to "Pad layout"
+		case R_PAD_SLOT: m_assign_slot = r.act; m_assign_until = SDL_GetTicks() + 8000; break;
 		case R_RESET_KEYS: m_cfg.reset_keys(); m_cfg.reset_pad(); message(tr("Controles restablecidos", "Controls reset"), 1800); break;
 		case R_ROMDIR: m_edit_field = 2; m_edit = m_cfg.rom_dir; SDL_StartTextInput(); break;
 		case R_RESCAN: refresh_availability(); message(tr("ROMs buscadas de nuevo", "ROMs searched again"), 1800); break;
@@ -345,6 +365,7 @@ void app::close_menu()
 {
 	m_menu_open = false;
 	m_capture_act = -1;
+	m_assign_slot = -1;
 	m_next_frame = 0;
 }
 
@@ -353,7 +374,7 @@ void app::close_menu()
 // ---------------------------------------------------------------------------
 void app::ui_key(int k)
 {
-	if (ui_capturing()) return;
+	if (ui_capturing() || ui_assigning()) return;
 	if (ui_editing())
 	{
 		if (k == UK_OK)
@@ -870,6 +891,20 @@ void app::draw_pages(ui_canvas &c)
 			       tr(") o un boton del mando", ") or a pad button"), kText, 1, 1);
 			c.text(F_BODY, 20 * S, bx + bw / 2, by + 118 * S, tr("Esc: cancelar   ·   Retroceso: quitar la tecla", "Esc: cancel   ·   Backspace: clear the key"), kDim, 1, 1);
 			c.fill(bx + 40 * S, by + bh - 22 * S, (bw - 80 * S) * float(m_capture_until - SDL_GetTicks()) / 6000.0f, 4 * S, 2 * S, kAccent, 0.8f);
+		}
+	}
+	if (ui_assigning())
+	{
+		if (SDL_GetTicks() > m_assign_until) m_assign_slot = -1;
+		else
+		{
+			float bw = std::min(W - 120 * S, 760 * S), bh = 190 * S, bx = (W - bw) / 2, by = (c.h - bh) / 2;
+			c.fill(0, 0, W, float(c.h), 0, kBlack, 0.45f);
+			panel(c, bx, by, bw, bh);
+			c.text(F_HEAD, 30 * S, bx + bw / 2, by + 24 * S, std::string(tr("MANDO DEL JUGADOR ", "PAD OF PLAYER ")) + std::to_string(m_assign_slot + 1), kAccent, 1, 1);
+			c.text(F_BODY, 24 * S, bx + bw / 2, by + 74 * S, tr("Pulsa un boton en ese mando", "Press a button on that pad"), kText, 1, 1);
+			c.text(F_BODY, 20 * S, bx + bw / 2, by + 118 * S, tr("Esc: cancelar   ·   el jugador que lo tenia se queda con el otro", "Esc: cancel   ·   the player who had it takes the other one"), kDim, 1, 1);
+			c.fill(bx + 40 * S, by + bh - 22 * S, (bw - 80 * S) * float(m_assign_until - SDL_GetTicks()) / 8000.0f, 4 * S, 2 * S, kAccent, 0.8f);
 		}
 	}
 	if (ui_layout()) draw_layout(c);

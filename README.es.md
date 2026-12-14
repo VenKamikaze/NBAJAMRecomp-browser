@@ -49,6 +49,10 @@ a `data/<juego>/` y se usan si no se encuentran las ROMs.
   a la resolucion de la ventana (de 4:3 a 21:9) con tipografias TrueType; castellano / ingles
 * Todas las teclas (por jugador, 4 jugadores) y botones del mando se pueden reasignar; atajos
   del mando para el menu (Back+Start, Guia o L3+R3) y para cambiar el filtro jugando
+* Hasta 4 mandos, uno por jugador: un mando nuevo toma el primer jugador libre, y Menu >
+  Controles > Mando del jugador N da cualquier mando a cualquier jugador (izquierda / derecha lo
+  cambia con el jugador siguiente; A y un boton en un mando le pasa ese mando). Un mando
+  desconectado recupera su jugador al volver a conectarse
 * Trucos: turbo infinito para cada jugador, en todas las revisiones (direcciones sacadas de los
   mapas de enlace del codigo fuente y comprobadas en el emulador)
 * Shaders OpenGL 2.1 / GLES 2: nitido, suavizado, scanlines, CRT, CRT curvo; escalado
