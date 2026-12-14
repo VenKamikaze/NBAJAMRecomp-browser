@@ -165,7 +165,10 @@ static void save_config(const std::string &path, config &c)
 	for (int i = 0; i < ACT_COUNT; i++)
 		f << "pad_" << kActKeys[i] << "=" << c.pad[i][0] << "," << c.pad[i][1] << "\n";
 	f << "# menu: 0 Back+Start, 1 Guide, 2 L3+R3   shader: 0 none, 1 R3, 2 L3, 3 Back+RB, 4 Back+LB\nhotkey_menu=" << c.hk_menu
-	  << "\nhotkey_shader=" << c.hk_shader << "\n\n[keys]\n# nombres de tecla SDL (https://wiki.libsdl.org/SDL2/SDL_Scancode)\n";
+	  << "\nhotkey_shader=" << c.hk_shader
+	  << "\n\n[pad_layouts]\n# pads set up in the menu (Controls > Pad layout): SDL mappings, one per pad model\n";
+	for (auto &[guid, map] : c.pad_layouts) f << "layout=" << map << "\n";
+	f << "\n[keys]\n# nombres de tecla SDL (https://wiki.libsdl.org/SDL2/SDL_Scancode)\n";
 	for (int p = 0; p < 4; p++)
 		for (int i = 0; i < ACT_COUNT; i++)
 			f << "p" << (p + 1) << "_" << kActKeys[i] << "=" << SDL_GetScancodeName(c.keys[p][i]) << "\n";
@@ -204,6 +207,7 @@ static void load_config(const std::string &path, config &c)
 		else if (k == "hotkey_menu") c.hk_menu = std::clamp(iv, 0, HKM_COUNT - 1);
 		else if (k == "hotkey_shader") c.hk_shader = std::clamp(iv, 0, HKS_COUNT - 1);
 		else if (k.rfind("cheats_", 0) == 0) c.cheats[k.substr(7)] = v;
+		else if (k == "layout") { if (v.size() > 33 && v[32] == ',') c.pad_layouts[v.substr(0, 32)] = v; }
 		else if (k.rfind("pad_", 0) == 0)
 		{
 			for (int i = 0; i < ACT_COUNT; i++)
@@ -464,8 +468,14 @@ void app::pad_added(int device_index)
 	if (!c) return;
 	m_pads[slot] = c;
 	SDL_GameControllerSetPlayerIndex(c, slot);
-	const char *name = SDL_GameControllerName(c);
-	message(tr("Mando conectado: jugador ", "Pad connected: player ") + std::to_string(slot + 1) + (name ? std::string("  (") + name + ")" : std::string()), 3000);
+	const char *name = SDL_JoystickName(SDL_GameControllerGetJoystick(c));   // the device, not the mapping's name
+	std::string who = tr("Mando conectado: jugador ", "Pad connected: player ") + std::to_string(slot + 1) + (name ? std::string("  (") + name + ")" : std::string());
+	// browser: a pad the browser has no layout for gets SDL's standard one, probably wrong
+	if (pad_browser_mapping(c) == 0 && !m_cfg.pad_layouts.count(pad_guid(c)))
+		message(who + tr(".\nEl navegador no conoce los botones de este mando: configuralos en Menu > Controles > Distribucion del mando.",
+		                 ".\nThe browser does not know this pad's buttons: set them up in Menu > Controls > Pad layout."), 8000);
+	else
+		message(who, 3000);
 }
 
 void app::pad_removed(SDL_JoystickID id)
@@ -489,6 +499,7 @@ void app::poll_events()
 	bool in_game = m_screen == screen::game && !m_menu_open;
 	while (SDL_PollEvent(&e))
 	{
+		if (ui_layout() && layout_event(e)) continue;      // pad layout setup takes the raw input
 		switch (e.type)
 		{
 			case SDL_QUIT: m_quit = true; break;
@@ -599,8 +610,9 @@ void app::poll_events()
 			}
 		}
 	}
+	layout_tick();
 	// menus: the left stick moves like the d-pad, with repeat
-	if (!in_game && !ui_capturing())
+	if (!in_game && !ui_capturing() && !ui_layout())
 	{
 		int dir = -1;
 		for (auto *c : m_pads)
@@ -614,6 +626,7 @@ void app::poll_events()
 		}
 		u32 now = SDL_GetTicks();
 		if (dir < 0) m_stick_dir = -1;
+		else if (m_stick_dir == -2) {}       // after the pad layout setup: wait until the stick is centred
 		else if (dir != m_stick_dir) { m_stick_dir = dir; m_stick_next = now + 380; ui_key(dir); }
 		else if (now >= m_stick_next) { m_stick_next = now + 110; ui_key(dir); }
 	}
@@ -922,6 +935,7 @@ int app::run()
 	m_cfgpath = path_join(m_base, "nbajam_recomp.ini");
 	load_config(m_cfgpath, m_cfg);
 	set_language(m_cfg.lang);
+	apply_pad_layouts();
 
 	open_window();
 	SDL_StopTextInput();

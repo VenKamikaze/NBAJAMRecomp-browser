@@ -23,7 +23,7 @@ enum
 	R_RESUME, R_RESET, R_SHOT, R_TEST, R_LAUNCHER, R_QUIT,
 	R_CHEAT,
 	R_SHADER, R_SCAN, R_ASPECT, R_INTEGER, R_FULL, R_VOLUME,
-	R_PLAYER, R_BIND, R_HK_MENU, R_HK_SHADER, R_RESET_KEYS,
+	R_PLAYER, R_BIND, R_HK_MENU, R_HK_SHADER, R_RESET_KEYS, R_PAD_LAYOUT, R_PAD_FORGET,
 	R_FREE, R_FOUR, R_CLIPS, R_COUNTRY,
 	R_LANG, R_ROMDIR, R_RESCAN, R_RECOMP, R_ABOUT,
 	R_NONE
@@ -178,6 +178,16 @@ std::vector<app::row> app::page_rows(int page)
 			add(R_PLAYER, K_CHOICE, tr("Jugador", "Player"), tr("Teclas de cada jugador (hasta 4). El mando es comun: el primer mando es el J1, el segundo el J2...",
 			                                                     "Keys of each player (up to 4). The pad layout is shared: the first pad is P1, the second P2..."),
 			    std::string(tr("Jugador ", "Player ")) + std::to_string(m_ctrl_player + 1));
+			add(R_PAD_LAYOUT, K_ACTION, tr("Distribucion del mando", "Pad layout"),
+			    std::string(tr("Mando del jugador ", "Pad of player ")) + std::to_string(m_ctrl_player + 1) +
+			    tr(": A / Intro y pulsa cada boton que se pida. Para mandos que el navegador o SDL no reconocen (botones cambiados, la cruceta no responde). "
+			       "Se guarda para ese modelo de mando.",
+			       ": A / Enter, then press each button it asks for. For pads the browser or SDL does not recognise (buttons swapped, the d-pad does nothing). "
+			       "Saved for that pad model."),
+			    pad_layout_state(m_ctrl_player));
+			if (m_pads[m_ctrl_player] && m_cfg.pad_layouts.count(pad_guid(m_pads[m_ctrl_player])))
+				add(R_PAD_FORGET, K_ACTION, tr("Olvidar la distribucion del mando", "Forget the pad layout"),
+				    tr("Vuelve a la distribucion que trae el navegador / SDL.", "Back to the layout the browser / SDL provides."));
 			for (int a = 0; a < ACT_COUNT; a++)
 			{
 				row x;
@@ -290,6 +300,8 @@ void app::row_activate(const row &r)
 			m_capture_player = m_ctrl_player;
 			m_capture_until = SDL_GetTicks() + 6000;
 			break;
+		case R_PAD_LAYOUT: layout_start(m_ctrl_player); break;
+		case R_PAD_FORGET: layout_forget(m_ctrl_player); m_row = 1; break;
 		case R_RESET_KEYS: m_cfg.reset_keys(); m_cfg.reset_pad(); message(tr("Controles restablecidos", "Controls reset"), 1800); break;
 		case R_ROMDIR: m_edit_field = 2; m_edit = m_cfg.rom_dir; SDL_StartTextInput(); break;
 		case R_RESCAN: refresh_availability(); message(tr("ROMs buscadas de nuevo", "ROMs searched again"), 1800); break;
@@ -831,7 +843,29 @@ void app::draw_pages(ui_canvas &c)
 			c.fill(bx + 40 * S, by + bh - 22 * S, (bw - 80 * S) * float(m_capture_until - SDL_GetTicks()) / 6000.0f, 4 * S, 2 * S, kAccent, 0.8f);
 		}
 	}
+	if (ui_layout()) draw_layout(c);
 	draw_footer(c, true);
+}
+
+// pad layout setup: one prompt per step
+void app::draw_layout(ui_canvas &c)
+{
+	float S = c.S, W = float(c.w);
+	float bw = std::min(W - 120 * S, 820 * S), bh = 270 * S, bx = (W - bw) / 2, by = (c.h - bh) / 2;
+	c.fill(0, 0, W, float(c.h), 0, kBlack, 0.55f);
+	panel(c, bx, by, bw, bh);
+	SDL_GameController *gc = m_pads[std::clamp(m_lay_slot, 0, 3)];
+	c.text(F_HEAD, 26 * S, bx + 28 * S, by + 20 * S, std::string(tr("DISTRIBUCION DEL MANDO  ·  J", "PAD LAYOUT  ·  P")) + std::to_string(m_lay_slot + 1), kAccent);
+	c.text(F_BODY, 20 * S, bx + bw - 28 * S, by + 26 * S, std::to_string(m_lay_step + 1) + " / " + std::to_string(layout_step_count()), kDim, 1, 2);
+	const char *jn = gc ? SDL_JoystickName(SDL_GameControllerGetJoystick(gc)) : nullptr;
+	c.text(F_BODY, 19 * S, bx + 28 * S, by + 60 * S, jn ? jn : "", kDim);
+	c.text(F_BODY, 22 * S, bx + bw / 2, by + 98 * S, tr("Pulsa:", "Press:"), kText, 0.85f, 1);
+	c.text(F_HEAD, 32 * S, bx + bw / 2, by + 128 * S, layout_step_prompt(m_lay_step), kWhite, 1, 1);
+	c.text(F_BODY, 19 * S, bx + bw / 2, by + 196 * S, tr("Si no lo tiene, espera o pulsa Retroceso: se salta   ·   Esc: cancelar",
+	                                                      "Not on this pad? Wait or press Backspace to skip   ·   Esc: cancel"), kDim, 1, 1);
+	u32 now = SDL_GetTicks();
+	float left = m_lay_until > now ? float(m_lay_until - now) / 8000.0f : 0;
+	c.fill(bx + 40 * S, by + bh - 24 * S, (bw - 80 * S) * std::min(left, 1.0f), 4 * S, 2 * S, kAccent, 0.8f);
 }
 
 void app::draw_net(ui_canvas &c)

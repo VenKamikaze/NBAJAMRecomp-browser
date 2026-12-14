@@ -17,8 +17,11 @@
   button.go { background: #ff6a00; color: #000; font-weight: 700; }
   ul { padding-left: 18px; margin: 6px 0; } li { font-size: 13px; }
   li button { margin: 0 0 0 8px; padding: 0 6px; font-size: 12px; }
-  #pads span { display: inline-block; min-width: 28px; margin-right: 4px; padding: 2px 6px; border-radius: 6px; background: #333; text-align: center; font-size: 12px; }
-  #pads span.on { background: #2f8f4a; }
+  #pads li { list-style: none; margin: 3px 0; }
+  #pads b { display: inline-block; min-width: 22px; margin-right: 6px; padding: 0 6px; border-radius: 6px; background: #2f8f4a; color: #fff; text-align: center; }
+  #pads .warn b { background: #b0701a; }
+  #pads .warn { color: #ffc56b; }
+  .alert { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #4a1b12; border: 1px solid #c4462a; font-size: 13px; }
   #bar { position: fixed; top: 8px; right: 8px; opacity: .15; transition: opacity .2s; }
   #bar:hover { opacity: 1; }
   #status { position: fixed; left: 0; right: 0; bottom: 40%; text-align: center; color: #aaa; }
@@ -38,8 +41,11 @@
     <label class="btn">Add ROM ZIPs...<input id="file" type="file" multiple accept=".zip,.bin" hidden></label>
     <span class="dim">or drop them on the page</span>
     <p><b>Gamepads</b> <span class="dim">(press a button on each pad so the browser reports it; up to 4 players)</span></p>
-    <div id="pads"><span>1</span><span>2</span><span>3</span><span>4</span></div>
-    <p class="dim">Menu: Esc / F1 / P, or Back+Start on a pad. Players take pads in the order they connect.</p>
+    <div id="env"></div>
+    <ul id="pads"><li class="dim">no pad reported yet</li></ul>
+    <p class="dim">Menu: Esc / F1 / P, or Back+Start on a pad. Players take pads in the order they connect.
+      A pad the browser does not recognise may have its buttons in the wrong place: set it up once in
+      Menu &gt; Controls &gt; Pad layout (kept for that pad model).</p>
     <button class="go" id="b-play">Play</button>
   </div>
 </div>
@@ -80,12 +86,36 @@
   document.getElementById('b-roms').onclick = function () { refreshRoms(); overlay.classList.remove('hidden'); };
   document.getElementById('b-fs').onclick = function () { (document.documentElement.requestFullscreen || function () {}).call(document.documentElement); Module.canvas.focus(); };
 
-  // which pads the browser reports (the game assigns players in connection order)
+  // things that stop the Gamepad API from working at all
+  (function () {
+    var env = document.getElementById('env'), msgs = [];
+    if (!window.isSecureContext)
+      msgs.push('This page is not in a secure context (https or localhost), so the browser hides gamepads.');
+    if (!navigator.getGamepads)
+      msgs.push('This browser does not offer the Gamepad API here. In Firefox it is off with privacy.resistFingerprinting ' +
+                'or dom.gamepad.enabled=false; in an iframe the page needs allow="gamepad".');
+    env.innerHTML = msgs.map(function (m) { return '<div class="alert">' + m + '</div>'; }).join('');
+  })();
+
+  // what the browser reports about each pad (the game assigns players in connection order)
+  var lastPads = '';
   setInterval(function () {
-    var pads = navigator.getGamepads ? navigator.getGamepads() : [], n = 0;
-    for (var i = 0; i < pads.length; i++) if (pads[i] && pads[i].connected) n++;
-    document.querySelectorAll('#pads span').forEach(function (s, i) { s.className = i < n ? 'on' : ''; });
-  }, 250);
+    var info = Module.nbaPadInfo ? Module.nbaPadInfo() : [], key = JSON.stringify(info);
+    if (key === lastPads) return;
+    lastPads = key;
+    var ul = document.getElementById('pads');
+    if (!info.length) { ul.innerHTML = '<li class="dim">no pad reported yet</li>'; return; }
+    ul.innerHTML = '';
+    info.forEach(function (p, n) {
+      var li = document.createElement('li'), b = document.createElement('b');
+      b.textContent = n + 1;
+      li.appendChild(b);
+      li.appendChild(document.createTextNode(p.id + (p.standard ? '  (recognised)' :
+        '  - not recognised by this browser: in the game, Menu > Controls > Pad layout')));
+      if (!p.standard) li.className = 'warn';
+      ul.appendChild(li);
+    });
+  }, 300);
 </script>
 {{{ SCRIPT }}}
 </body>

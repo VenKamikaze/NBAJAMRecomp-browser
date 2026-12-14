@@ -72,3 +72,64 @@ document.addEventListener('visibilitychange', function () {
   if (document.visibilityState === 'hidden' && nbaReady()) _nbarc_flush();
 });
 window.addEventListener('pagehide', function () { if (nbaReady()) _nbarc_flush(); });
+
+// ---------------------------------------------------------------------------
+// Gamepad quirks. Pads the browser recognises (mapping "standard") pass through untouched.
+// For the others SDL sees the raw buttons / axes, and the in-game "Pad layout" setup maps
+// them; two things are fixed here first because SDL cannot express them:
+//  * Chrome reports the hat switch (d-pad) of DirectInput / HID pads it has no layout for
+//    on ONE axis: -1 up, -5/7 up-right, -3/7 right, -1/7 down-right, 1/7 down, 3/7 down-left,
+//    5/7 left, 1 up-left and about 1.29 when centred. It becomes 4 extra buttons
+//    (up, right, down, left) after the pad's own ones, and the axis reads 0.
+//  * axes are clamped to -1..1 (SDL converts them to 16 bits without a check).
+// Every non-standard pad gets the 4 extra buttons, so its button count does not depend on
+// whether the hat axis had been seen yet when it connected.
+// ---------------------------------------------------------------------------
+(function () {
+  if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+  var origGetGamepads = navigator.getGamepads.bind(navigator);
+  var hatAxis = {};                    // "index|id" -> axis used as a hat switch
+
+  function hatDirs(v) {                // [up, right, down, left]
+    if (!(Math.abs(v) <= 1.05)) return [false, false, false, false];
+    var k = Math.round((Math.max(-1, Math.min(1, v)) + 1) * 3.5) % 8;   // 0 up, 1 up-right ... 7 up-left
+    return [k === 7 || k <= 1, k >= 1 && k <= 3, k >= 3 && k <= 5, k >= 5 && k <= 7];
+  }
+
+  function fixPad(p) {
+    if (!p || p.mapping === 'standard') return p;
+    var key = p.index + '|' + p.id, axes = Array.prototype.slice.call(p.axes), hat = hatAxis[key];
+    if (hat === undefined)
+      for (var i = 0; i < axes.length; i++) if (Math.abs(axes[i]) > 1.05) { hat = hatAxis[key] = i; break; }
+    var buttons = Array.prototype.map.call(p.buttons, function (b) {
+      return typeof b === 'number' ? { pressed: b > 0.5, value: b } : { pressed: b.pressed, value: b.value };
+    });
+    var dirs = hat === undefined ? [false, false, false, false] : hatDirs(axes[hat]);
+    if (hat !== undefined) axes[hat] = 0;
+    dirs.forEach(function (on) { buttons.push({ pressed: on, value: on ? 1 : 0 }); });
+    for (var a = 0; a < axes.length; a++) axes[a] = Math.max(-1, Math.min(1, axes[a] || 0));
+    return { id: p.id, index: p.index, connected: p.connected, mapping: p.mapping, timestamp: p.timestamp, axes: axes, buttons: buttons };
+  }
+
+  navigator.getGamepads = function () {
+    var pads = origGetGamepads();
+    var out = [];
+    for (var i = 0; i < pads.length; i++) out.push(fixPad(pads[i]));
+    return out;
+  };
+  // SDL learns the button / axis count from the connection event: give it the fixed pad too
+  // (this listener is registered before SDL's, and capture listeners run first)
+  window.addEventListener('gamepadconnected', function (e) {
+    try { Object.defineProperty(e, 'gamepad', { value: fixPad(e.gamepad) }); } catch (x) { /* keep the original */ }
+  }, true);
+
+  // for the page: what the browser reports about each pad
+  Module['nbaPadInfo'] = function () {
+    var pads = origGetGamepads(), out = [];
+    for (var i = 0; i < pads.length; i++)
+      if (pads[i] && pads[i].connected)
+        out.push({ index: pads[i].index, id: pads[i].id, standard: pads[i].mapping === 'standard',
+                   hat: hatAxis[pads[i].index + '|' + pads[i].id] !== undefined });
+    return out;
+  };
+})();

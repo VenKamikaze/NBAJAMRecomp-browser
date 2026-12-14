@@ -33,12 +33,49 @@ fullscreen"`.
    like `roms/` on the desktop (MAME sets or the ZIPs of the public source repositories).
 2. **Press a button on each pad.** Browsers only report a gamepad to a page after one of its
    buttons is pressed while the page has focus. Pads take players 1-4 in the order they show
-   up, and a pad keeps its player number until it is disconnected (a toast says which).
+   up, and a pad keeps its player number until it is disconnected (a toast says which). The
+   start panel lists each pad and whether this browser recognises it.
+   If a pad is **not recognised** (buttons in the wrong place, the d-pad does nothing), set it
+   up once: Menu > Controls > Player N > **Pad layout**, then press each button it asks for
+   (wait or Backspace to skip one, Esc to cancel). The layout is saved for that pad model.
 3. Click **Play**. The click also lets the page play sound: browsers do not count a gamepad
    button as the user gesture that unlocks audio.
 
 NVRAM (high scores, the arcade's own settings) and `nbajam_recomp.ini` are saved to IndexedDB
 when leaving a game and whenever the tab is hidden or closed.
+
+## Gamepads in different browsers
+
+Every browser exposes pads through the same Gamepad API, but what a pad looks like depends on
+the browser, the system and the connection (USB / Bluetooth). The one thing that matters is
+`Gamepad.mapping`:
+
+* **`"standard"`**: the browser recognised the pad and reports it in the W3C layout (A B X Y,
+  d-pad as buttons 12-15, triggers as buttons 6-7). SDL's default layout is then right and the
+  pad works with nothing to set up. This is the common case for Xbox, PlayStation and Switch Pro
+  pads on current Chrome / Edge, Firefox and Safari.
+* **`""` (not recognised)**: raw buttons and axes in whatever order the browser and driver
+  chose. Face buttons may be swapped, the d-pad may be on axes or missing, triggers may be axes
+  that rest at -1.
+
+| Browser | What to expect |
+|---|---|
+| Chrome / Edge (Chromium) | Per-device mapping tables on every system, so most known pads are "standard". Generic DirectInput / HID pads it has no table for are not; their d-pad (hat switch) arrives on one axis with values outside -1..1. `getGamepads()` always has 4 slots, which is exactly the 4 players. |
+| Firefox | Its own remapping for known pads. On Linux it reads evdev (Firefox 123+), and pads without a mapping report the d-pad on axes and triggers as axes; Mozilla has long-running bugs about d-pads and swapped buttons there. No fixed limit on the number of pads. With `privacy.resistFingerprinting` the API reports no pads at all. |
+| Safari (macOS / iOS) | Uses Apple's GameController framework: MFi, Xbox, PlayStation and Switch Pro pads come through as "standard". Other HID pads on the Mac get an empty mapping (a few have special HID mappings), and generic HID pads are generally not available on iOS. |
+
+All of them need a secure context (https or localhost), only report a pad after one of its
+buttons is pressed, and do not count a gamepad button as the gesture that unlocks sound.
+
+What this build does about it:
+
+* Recognised pads: passed through untouched, SDL's standard layout.
+* Not recognised: `web/pre.js` fixes what SDL cannot express (a d-pad on one axis becomes 4
+  extra buttons; axes are clamped to -1..1), the game shows a warning when the pad connects, and
+  **Pad layout** (`src/app/padlayout.cpp`) records the pad's real buttons as an SDL mapping. It
+  is stored in `nbajam_recomp.ini` (`[pad_layouts]`, in IndexedDB in the browser) and applied
+  every time that model connects. The same setup works in the desktop builds for pads missing
+  from SDL's database.
 
 ## How it works
 
@@ -47,7 +84,7 @@ when leaving a game and whenever the tab is hidden or closed.
 | Main loop | `while (!quit) frame()`, sleeps to pace ~54.7 Hz | `emscripten_set_main_loop`: `frame()` on every `requestAnimationFrame`, never sleeps; emulated frames run when due at the game's rate (catch-up of at most 3) |
 | Video | OpenGL 2.1 / GLES 2, GLSL 1.10 or ES 1.00 | WebGL 1 (GLSL ES 1.00); the quad is a buffer object (WebGL has no client-side arrays); same 5 shaders |
 | Audio | `SDL_QueueAudio`, 48 kHz mono float | the same, on SDL2's Web Audio backend |
-| Input | SDL_GameController | SDL2's Emscripten joystick driver over the Gamepad API; every pad gets SDL's W3C "Standard Gamepad" mapping, which matches the app's button names one to one (triggers arrive as digital buttons, so LT/RT bindings work) |
+| Input | SDL_GameController | SDL2's Emscripten joystick driver over the Gamepad API; every pad gets SDL's W3C "Standard Gamepad" mapping, which matches the app's button names one to one (triggers arrive as digital buttons, so LT/RT bindings work). Non-standard pads: quirk layer in `web/pre.js` + Pad layout |
 | Files | folder next to the program | `/nbajam`, an IDBFS folder (`web/pre.js`) |
 
 All browser-only code is under `#ifdef __EMSCRIPTEN__`; the Windows and Linux builds are
@@ -60,6 +97,12 @@ unchanged apart from the fixed player slots for pads.
   under Node).
 * Speed of the T-Unit interpreter (same machine, single thread): native 603 fps, wasm (Node /
   V8) 371 fps, about 62 % of native and ~6.8x the 54.7 fps the game needs.
+* Headless Chromium with two mocked **non-standard** pads (a generic USB pad as Chrome reports
+  it on Windows, with reordered face buttons and the d-pad on one axis; an Xbox 360 pad as
+  Firefox on Linux reports it without a mapping, with the d-pad on axes 6/7 and triggers resting
+  at -1): the start panel and the game flag both as not recognised, Pad layout produces the
+  correct mapping for each, the launcher is then driven with the decoded d-pad, both players
+  join with their remapped Start buttons, and after a reload the layouts are applied again.
 * Headless Chromium with four mocked "standard" gamepads: launcher navigation with the d-pad,
   game start, four players joining with Start (and two players with pads 1 and 3 only: slots 2
   and 4 still show "PRESS START"), the pause menu with Back+Start on pad 3, and ROMs + NVRAM
@@ -69,10 +112,12 @@ unchanged apart from the fixed player slots for pads.
 
 * **Wolf Unit games (NBA Hangtime, Maximum Hangtime)** were not run: they also emulate the
   ADSP-2105 DCS sound board, so they need more CPU than T-Unit. Measure them on target hardware.
-* Real controllers in real browsers. The Gamepad API differs between browsers and systems:
-  pads the browser does not report with `mapping: "standard"` (some controllers in Firefox on
-  Linux, some 8BitDo / generic pads) still get the standard layout and may have buttons in the
-  wrong place. Chrome exposes at most 4 gamepads, which is enough for 4 players.
+* Real controllers in real browsers: the browser behaviour above comes from browser bug trackers
+  and documentation, and the tests use mocked pads that reproduce it. The one-axis d-pad
+  decoding follows the values Chrome is commonly reported to use; check it on a real generic pad.
+* Pad layout identifies a model by SDL's GUID, which in the browser is built from the pad's
+  name: two different pads with the same name share a layout, and the same pad can need setting
+  up again in another browser (the names differ).
 * Frame pacing on a 60 Hz display: the game runs at ~54.7 Hz, so about one display frame in 11
   repeats the previous picture (the same as the desktop build without vsync).
 * Audio uses SDL2's `ScriptProcessorNode` backend (deprecated in browsers, but still works). An

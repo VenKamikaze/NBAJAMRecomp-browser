@@ -43,6 +43,7 @@ struct config
 	int hk_menu = HKM_BACK_START;
 	int hk_shader = HKS_R3;
 	std::map<std::string, std::string> cheats;   // game id -> "id,id,..." of the cheats held on
+	std::map<std::string, std::string> pad_layouts;   // SDL joystick GUID -> SDL mapping line (padlayout.cpp)
 	config() { reset_keys(); reset_pad(); }
 	void reset_keys();
 	void reset_pad();
@@ -51,6 +52,9 @@ struct config
 const char *action_name(int a);          // localised
 const char *pad_input_name(int p);       // "A", "RB", "LT"...
 const char *shader_name(int i);
+std::string pad_guid(SDL_GameController *c);
+int layout_step_count();
+const char *layout_step_prompt(int step);  // localised
 std::string app_version();
 
 class app
@@ -68,6 +72,7 @@ public:
 	void ui_capture_key(SDL_Scancode sc);
 	void ui_capture_pad(int p);
 	bool ui_editing() const { return m_edit_field != 0; }
+	bool ui_layout() const { return m_lay_slot >= 0; }
 	void open_pause_menu();
 	void close_menu();
 
@@ -102,6 +107,19 @@ private:
 	int pad_count() const { int n = 0; for (auto *c : m_pads) n += c != nullptr; return n; }
 	SDL_GameController *first_pad() const { for (auto *c : m_pads) if (c) return c; return nullptr; }
 	void net_lobby_step();               // netplay lobby (host / client waiting)
+
+	// ---- padlayout.cpp: button layout of a pad SDL / the browser does not know
+	void apply_pad_layouts();            // stored layouts -> SDL (startup)
+	void layout_start(int slot);         // setup for the pad of player slot+1
+	bool layout_event(const SDL_Event &e);   // true: the event belongs to the setup
+	void layout_tick();                  // step timeout (= skip)
+	void layout_next(const std::string &input);
+	void layout_finish();
+	void layout_forget(int slot);
+	void reopen_pads(const std::string &guid);   // after a mapping change (keeps the player slots)
+	std::string pad_layout_state(int slot) const;
+	int pad_browser_mapping(SDL_GameController *c) const;   // 1 "standard", 0 not recognised, -1 unknown / desktop
+	void draw_layout(ui_canvas &c);      // menu.cpp
 
 	// ---- menu.cpp
 	void draw_backdrop(ui_canvas &c, bool over_game);
@@ -159,6 +177,12 @@ private:
 	int m_edit_field = 0;                 // 0 none, 1 IP, 2 ROM folder
 	std::string m_edit;
 	int m_stick_dir = -1;                 // menu navigation with the stick
+	// pad layout setup
+	int m_lay_slot = -1, m_lay_step = 0;
+	u32 m_lay_until = 0, m_lay_ignore = 0;
+	std::vector<int> m_lay_rest;          // axis values when the setup started
+	std::vector<std::string> m_lay_bind;  // SDL input per step ("b3", "-a7", "h0.1"...), "" = skipped
+	std::map<std::string, std::string> m_orig_layouts;   // GUID -> SDL's own mapping before ours
 	u32 m_stick_next = 0;
 
 	// netplay
