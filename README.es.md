@@ -104,6 +104,14 @@ compila SDL2 con todos los sistemas de audio y video en Ubuntu 22.04 (glibc 2.35
 de Windows con MinGW-w64, el recompilador para los dos sistemas y un emu2 estatico, y publica
 los paquetes.
 
+## Version para navegador (WebAssembly)
+
+`make web` (con [emsdk](https://emscripten.org) 7.0.5 activo) compila la aplicacion con
+Emscripten y SDL2 en `dist/web/`: lanzador, menus, shaders y juegos en el navegador, hasta 4
+jugadores con mando (Gamepad API) y los ZIP de ROMs se suben una vez y se guardan en IndexedDB.
+El juego en red y los modulos recompilados no forman parte de esta version. Detalles (en
+ingles): [web/README.md](web/README.md).
+
 ## Compilar los juegos desde la fuente
 
 Necesita bash, python3 y emu2 con `tools/emu2-ems.patch` (Linux, o WSL en Windows):

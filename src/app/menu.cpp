@@ -145,7 +145,9 @@ std::vector<app::row> app::page_rows(int page)
 			add(R_SHOT, K_ACTION, tr("Captura de pantalla", "Screenshot"), tr("Guarda la imagen en la carpeta 'screenshots' (F12).", "Saves the picture in the 'screenshots' folder (F12)."));
 			add(R_LAUNCHER, K_ACTION, m_net_game ? tr("Salir de la partida en red", "Leave the online game") : tr("Volver al lanzador", "Back to the launcher"),
 			    tr("Guarda la CMOS (puntuaciones, ajustes) y vuelve a la lista de juegos.", "Saves the CMOS (scores, settings) and goes back to the game list."));
+#ifndef __EMSCRIPTEN__
 			add(R_QUIT, K_ACTION, tr("Salir al escritorio", "Quit to desktop"), tr("Guarda todo y cierra el programa.", "Saves everything and closes the program."));
+#endif
 			break;
 		case P_CHEATS:
 		{
@@ -210,18 +212,22 @@ std::vector<app::row> app::page_rows(int page)
 		{
 			add(R_LANG, K_CHOICE, "Idioma / Language", tr("Idioma de los menus.", "Language of the menus."),
 			    m_cfg.lang < 0 ? tr("Automatico", "Automatic") : m_cfg.lang == 0 ? "Castellano" : "English");
+#ifndef __EMSCRIPTEN__
 			add(R_ROMDIR, K_CHOICE, tr("Carpeta de ROMs extra", "Extra ROM folder"),
 			    tr("A / Intro para escribirla (Ctrl+V pega). La carpeta roms/ junto al programa se mira siempre; tambien subcarpetas y ZIP.",
 			       "A / Enter to type it (Ctrl+V pastes). The roms/ folder next to the program is always searched; sub-folders and ZIPs too."),
 			    m_cfg.rom_dir.empty() ? tr("(ninguna)", "(none)") : m_cfg.rom_dir);
+#endif
 			int found = 0, rc = 0;
 			for (size_t i = 0; i < m_avail.size(); i++) { found += m_avail[i]; rc += m_has_rc[i]; }
 			add(R_RESCAN, K_ACTION, tr("Volver a buscar las ROMs", "Search the ROMs again"), tr("Tras copiar ROMs o generar modulos recompilados.", "After copying ROMs or building recompiled modules."),
 			    std::to_string(found) + " / " + std::to_string(m_avail.size()));
+#ifndef __EMSCRIPTEN__
 			add(R_RECOMP, K_INFO, tr("Juegos recompilados", "Recompiled games"),
 			    tr("build_recomp.sh (Linux / SteamOS) o RECOMPILAR_RECOMPILE.bat (Windows) los generan desde tus ROMs.",
 			       "build_recomp.sh (Linux / SteamOS) or RECOMPILAR_RECOMPILE.bat (Windows) build them from your ROMs."),
 			    std::to_string(rc) + " / " + std::to_string(m_avail.size()));
+#endif
 			add(R_ABOUT, K_ACTION, tr("Acerca de NBA JAM Recomp", "About NBA JAM Recomp"), tr("Creditos y licencias.", "Credits and licences."));
 			break;
 		}
@@ -357,13 +363,28 @@ void app::ui_key(int k)
 	}
 }
 
+// launcher entries after the games
+enum { LI_NET, LI_SETTINGS, LI_ABOUT, LI_QUIT };
+static const std::vector<int> &launcher_items()
+{
+#ifdef __EMSCRIPTEN__
+	static const std::vector<int> v = { LI_SETTINGS, LI_ABOUT };   // browser: no online play, no quit
+#else
+	static const std::vector<int> v = { LI_NET, LI_SETTINGS, LI_ABOUT, LI_QUIT };
+#endif
+	return v;
+}
+
 void app::launcher_key(int k)
 {
-	int ng = int(game_list().size()), n = ng + 4;      // games + online, settings, about, quit
+	const auto &items = launcher_items();
+	int ng = int(game_list().size()), n = ng + int(items.size());
+	bool has_net = std::find(items.begin(), items.end(), int(LI_NET)) != items.end();
 	if (k == UK_UP) m_sel = (m_sel + n - 1) % n;
 	if (k == UK_DOWN) m_sel = (m_sel + 1) % n;
-	if (k == UK_BACK) { if (m_sel == n - 1) m_quit = true; else m_sel = n - 1; }
-	if (k == UK_NET || (k == UK_OK && m_sel == ng))
+	int item = m_sel >= ng && m_sel < n ? items[size_t(m_sel - ng)] : -1;
+	if (k == UK_BACK) { if (item == LI_QUIT) m_quit = true; else m_sel = n - 1; }
+	if ((k == UK_NET && has_net) || (k == UK_OK && item == LI_NET))
 	{
 		m_screen = screen::net;
 		m_net_row = 0;
@@ -376,9 +397,9 @@ void app::launcher_key(int k)
 		if (m_avail[size_t(m_sel)]) start_game(m_sel);
 		else message(m_why[size_t(m_sel)], 6000);
 	}
-	else if (m_sel == ng + 1) { m_screen = screen::settings; m_page = 0; m_row = 0; m_scroll = 0; }
-	else if (m_sel == ng + 2) m_screen = screen::about;
-	else m_quit = true;
+	else if (item == LI_SETTINGS) { m_screen = screen::settings; m_page = 0; m_row = 0; m_scroll = 0; }
+	else if (item == LI_ABOUT) m_screen = screen::about;
+	else if (item == LI_QUIT) m_quit = true;
 }
 
 void app::pages_key(int k)
@@ -490,12 +511,14 @@ void app::draw_footer(ui_canvas &c, bool tabs)
 {
 	float S = c.S, y = c.h - 50 * S;
 	c.fill_v(0, y - 10 * S, float(c.w), 60 * S, 0, kBlack, 0, kBlack, 0.6f);
-	bool pad = !m_pads.empty();
+	bool pad = pad_count() > 0;
 	float x = 36 * S;
 	chip(c, x, y, pad ? "A" : tr("Intro", "Enter"), tr("Aceptar", "Accept"));
 	chip(c, x, y, pad ? "B" : "Esc", tr("Volver", "Back"));
 	if (tabs) { chip(c, x, y, pad ? "LB / RB" : "Tab", tr("Pestana", "Tab")); chip(c, x, y, pad ? tr("Izq / Der", "Left / Right") : "< >", tr("Cambiar", "Change")); }
+#ifndef __EMSCRIPTEN__
 	else if (m_screen == screen::launcher) chip(c, x, y, pad ? "Y" : "N", tr("Juego en red", "Online game"));
+#endif
 }
 
 void app::draw_backdrop(ui_canvas &c, bool over_game)
@@ -643,12 +666,13 @@ void app::draw_launcher(ui_canvas &c)
 		}
 	}
 	y += 8 * S;
-	const char *items[4] = { tr("Juego en red", "Online game"), tr("Ajustes", "Settings"), tr("Acerca de", "About"), tr("Salir", "Quit") };
-	for (int i = 0; i < 4; i++, y += 34 * S)
+	const char *labels[4] = { tr("Juego en red", "Online game"), tr("Ajustes", "Settings"), tr("Acerca de", "About"), tr("Salir", "Quit") };
+	const auto &items = launcher_items();
+	for (int i = 0; i < int(items.size()); i++, y += 34 * S)
 	{
 		bool s = m_sel == ng + i;
 		if (s) { c.fill_h(x - 22 * S, y - 2 * S, 360 * S, 36 * S, 8 * S, kAccent, 0.4f * pulse, kAccent, 0.0f); c.fill(x - 22 * S, y - 2 * S, 5 * S, 36 * S, 2.5f * S, kAccent, 1); }
-		c.text(F_BODY, 26 * S, x, y, items[i], s ? kWhite : kText, s ? 1 : 0.85f);
+		c.text(F_BODY, 26 * S, x, y, labels[items[size_t(i)]], s ? kWhite : kText, s ? 1 : 0.85f);
 	}
 
 	if (card)
@@ -664,7 +688,9 @@ void app::draw_launcher(ui_canvas &c)
 			{ tr("Juegos", "Games"), std::to_string(found) + " / " + std::to_string(ng) + tr(" con ROMs", " with ROMs"), found > 0 },
 			{ tr("Codigo", "Code"), gsel ? (m_has_rc[size_t(gi)] ? tr("recompilado (C++)", "recompiled (C++)") : tr("interprete", "interpreter"))
 			                             : std::to_string(rc) + tr(" recompilados", " recompiled"), gsel ? bool(m_has_rc[size_t(gi)]) : rc > 0 },
-			{ tr("Mando", "Gamepad"), m_pads.empty() ? tr("no conectado", "not connected") : SDL_GameControllerName(m_pads[0]) ? SDL_GameControllerName(m_pads[0]) : "?", !m_pads.empty() },
+			{ tr("Mando", "Gamepad"), !pad_count() ? tr("no conectado", "not connected")
+			                          : pad_count() > 1 ? std::to_string(pad_count()) + tr(" mandos conectados", " pads connected")
+			                          : SDL_GameControllerName(first_pad()) ? SDL_GameControllerName(first_pad()) : "?", pad_count() > 0 },
 			{ tr("Video", "Video"), std::string(m_gl.ok() ? "OpenGL  ·  " : "SDL  ·  ") + shader_name(m_cfg.shader), m_gl.ok() },
 			{ tr("Version", "Version"), app_version(), true },
 		};

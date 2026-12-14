@@ -18,7 +18,7 @@ private:
 	bool m_ok = false;
 	SDL_Window *m_win = nullptr;
 	SDL_GLContext m_ctx = nullptr;
-	unsigned m_tex = 0, m_uitex = 0, m_ui_prog = 0;
+	unsigned m_tex = 0, m_uitex = 0, m_ui_prog = 0, m_vbo = 0;
 	int m_tw = 0, m_th = 0, m_uw = 0, m_uh = 0;
 	unsigned m_prog[8] = {};
 	int m_nprog = 0;

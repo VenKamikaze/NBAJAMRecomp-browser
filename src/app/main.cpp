@@ -28,6 +28,16 @@
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+// browser build: everything lives under /nbajam, an IndexedDB-backed folder mounted by
+// web/pre.js before main() runs. FS.syncfs copies the in-memory files back to IndexedDB.
+static const char *kWebBase = "/nbajam";
+static void persist_fs()
+{
+	EM_ASM({ if (Module.nbaPersist) Module.nbaPersist(); });
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // configuration (nbajam_recomp.ini next to the executable)
@@ -229,6 +239,10 @@ std::string app::rc_path(const game_info &g, const char *ext) const
 
 void app::attach_recomp(const game_info &g)
 {
+#ifdef __EMSCRIPTEN__
+	(void)g;
+	return;                              // browser: no native modules, the interpreter runs everything
+#endif
 	std::string path = rc_path(g, RC_EXT);
 	if (!file_exists(path)) return;
 	void *lib = m_rc_libs.count(path) ? m_rc_libs[path] : nullptr;
@@ -437,6 +451,38 @@ bool app::pad_input_down(SDL_GameController *c, int p) const
 	return SDL_GameControllerGetButton(c, SDL_GameControllerButton(p)) != 0;
 }
 
+// a new pad takes the first free player slot and keeps it until it is disconnected
+void app::pad_added(int device_index)
+{
+	SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device_index);
+	for (auto *c : m_pads)
+		if (c && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) == id) return;   // already open
+	int slot = -1;
+	for (int i = 0; i < 4 && slot < 0; i++) if (!m_pads[i]) slot = i;
+	if (slot < 0) return;                 // 4 pads already: this one waits for a free slot
+	SDL_GameController *c = SDL_GameControllerOpen(device_index);
+	if (!c) return;
+	m_pads[slot] = c;
+	SDL_GameControllerSetPlayerIndex(c, slot);
+	const char *name = SDL_GameControllerName(c);
+	message(tr("Mando conectado: jugador ", "Pad connected: player ") + std::to_string(slot + 1) + (name ? std::string("  (") + name + ")" : std::string()), 3000);
+}
+
+void app::pad_removed(SDL_JoystickID id)
+{
+	for (int i = 0; i < 4; i++)
+		if (m_pads[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(m_pads[i])) == id)
+		{
+			SDL_GameControllerClose(m_pads[i]);
+			m_pads[i] = nullptr;
+			message(tr("Mando desconectado: jugador ", "Pad disconnected: player ") + std::to_string(i + 1), 3000);
+			// a pad that found no free slot takes this one
+			for (int d = 0; d < SDL_NumJoysticks(); d++)
+				if (SDL_IsGameController(d)) pad_added(d);
+			return;
+		}
+}
+
 void app::poll_events()
 {
 	SDL_Event e;
@@ -446,18 +492,8 @@ void app::poll_events()
 		switch (e.type)
 		{
 			case SDL_QUIT: m_quit = true; break;
-			case SDL_CONTROLLERDEVICEADDED:
-				if (SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which)) m_pads.push_back(c);
-				break;
-			case SDL_CONTROLLERDEVICEREMOVED:
-				for (size_t i = 0; i < m_pads.size(); i++)
-					if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(m_pads[i])) == e.cdevice.which)
-					{
-						SDL_GameControllerClose(m_pads[i]);
-						m_pads.erase(m_pads.begin() + long(i));
-						break;
-					}
-				break;
+			case SDL_CONTROLLERDEVICEADDED: pad_added(e.cdevice.which); break;
+			case SDL_CONTROLLERDEVICEREMOVED: pad_removed(e.cdevice.which); break;
 			case SDL_CONTROLLERAXISMOTION:
 				if (ui_capturing() && e.caxis.value > 20000)
 				{
@@ -569,6 +605,7 @@ void app::poll_events()
 		int dir = -1;
 		for (auto *c : m_pads)
 		{
+			if (!c) continue;
 			int ax = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX), ay = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY);
 			if (ay < -20000) dir = UK_UP;
 			else if (ay > 20000) dir = UK_DOWN;
@@ -591,9 +628,8 @@ cabinet_inputs app::gather_inputs()
 	{
 		bool v[ACT_COUNT] = {};
 		for (int a = 0; a < ACT_COUNT; a++) v[a] = m_cfg.keys[p][a] != SDL_SCANCODE_UNKNOWN && ks[m_cfg.keys[p][a]];
-		if (size_t(p) < m_pads.size())
+		if (SDL_GameController *c = m_pads[p])
 		{
-			SDL_GameController *c = m_pads[size_t(p)];
 			for (int a = 0; a < ACT_COUNT; a++) v[a] = v[a] || pad_input_down(c, m_cfg.pad[a][0]) || pad_input_down(c, m_cfg.pad[a][1]);
 			int ax = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX), ay = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY);
 			v[ACT_UP] |= ay < -12000; v[ACT_DOWN] |= ay > 12000; v[ACT_LEFT] |= ax < -12000; v[ACT_RIGHT] |= ax > 12000;
@@ -643,7 +679,7 @@ bool app::start_game(int index, bool net_client)
 	SDL_SetWindowTitle(m_win, (std::string("NBA JAM Recomp - ") + g.title + (m_net_game ? tr("   [EN RED]", "   [ONLINE]") : "")).c_str());
 	if (m_audio) SDL_ClearQueuedAudio(m_audio);
 	if (!m_net_game)
-		message(m_pads.empty() ? tr("Esc: menu (controles, video, trucos)", "Esc: menu (controls, video, cheats)")
+		message(!pad_count() ? tr("Esc: menu (controles, video, trucos)", "Esc: menu (controls, video, cheats)")
 		                       : tr("Esc o Back+Start: menu (controles, video, trucos)", "Esc or Back+Start: menu (controls, video, cheats)"), 3500);
 	return true;
 }
@@ -669,6 +705,29 @@ void app::stop_game()
 	if (m_audio) SDL_ClearQueuedAudio(m_audio);
 	SDL_SetWindowTitle(m_win, "NBA JAM Recomp");
 	save_config(m_cfgpath, m_cfg);
+#ifdef __EMSCRIPTEN__
+	persist_fs();
+#endif
+}
+
+// browser hooks (web/pre.js): new ROMs uploaded, or the page is being hidden / closed
+void app::web_rescan()
+{
+	refresh_availability();
+	int found = 0;
+	for (bool a : m_avail) found += a;
+	message(tr("ROMs: ", "ROMs: ") + std::to_string(found) + " / " + std::to_string(m_avail.size()) + tr(" juegos disponibles", " games available"), 3000);
+}
+
+void app::web_flush()
+{
+	bool save = !(m_net_game && m_net.role() == netplay::mode::client);
+	if (m_mach && m_cur_game >= 0 && save)
+		write_whole_file(nv_path(game_list()[size_t(m_cur_game)]), m_mach->nvram());
+	save_config(m_cfgpath, m_cfg);
+#ifdef __EMSCRIPTEN__
+	persist_fs();
+#endif
 }
 
 // netplay lobby: the host starts the game, the client follows
@@ -778,6 +837,37 @@ void app::frame()
 	double now = double(SDL_GetPerformanceCounter()) / double(SDL_GetPerformanceFrequency());
 	bool show_ui = m_screen != screen::game || m_menu_open || (!m_message.empty() && SDL_GetTicks() < m_message_until) || m_net_game;
 	if (m_screen == screen::net && m_net.active()) net_lobby_step();
+#ifdef __EMSCRIPTEN__
+	// browser: frame() is called once per display refresh (requestAnimationFrame) and must
+	// never sleep. Emulated frames run when due at the game's own rate (~54.7 Hz), catching
+	// up by at most 3 frames; a hidden tab gets no callbacks and simply resumes.
+	if (m_quit) { m_quit = false; message(tr("Cierra la pestana para salir", "Close the tab to quit"), 2500); }
+	if (m_screen == screen::game && m_mach)
+	{
+		double hz = m_mach->refresh_hz();
+		if (hz < 30 || hz > 120) hz = 60;
+		if (m_next_frame <= 0 || now - m_next_frame > 0.25) m_next_frame = now;
+		bool ran = false;
+		for (int n = 0; n < 3 && now >= m_next_frame; n++)
+		{
+			if (!game_step()) break;
+			if (m_screen != screen::game || !m_mach) return;
+			ran = true;
+			m_next_frame += 1.0 / hz;
+		}
+		if (m_menu_open) m_next_frame = now;
+		if (ran || m_menu_open)
+		{
+			const ui_canvas *ui = nullptr;
+			if (show_ui) { ui_draw(m_ui); ui = &m_ui; }
+			present(m_mach->frame(), m_mach->width(), m_mach->height(), ui);
+		}
+		return;
+	}
+	ui_draw(m_ui);
+	present(nullptr, 0, 0, &m_ui);
+	return;
+#endif
 	if (m_screen == screen::game && m_mach)
 	{
 		bool ran = game_step();
@@ -822,9 +912,13 @@ int app::run()
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) std::fprintf(stderr, "audio: %s\n", SDL_GetError());
 	std::fprintf(stderr, "NBA JAM Recomp %s - video: %s, audio: %s\n", app_version().c_str(), SDL_GetCurrentVideoDriver(),
 	             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
+#ifdef __EMSCRIPTEN__
+	m_base = kWebBase;
+#else
 	char *bp = SDL_GetBasePath();
 	m_base = bp ? bp : ".";
 	SDL_free(bp);
+#endif
 	m_cfgpath = path_join(m_base, "nbajam_recomp.ini");
 	load_config(m_cfgpath, m_cfg);
 	set_language(m_cfg.lang);
@@ -847,12 +941,17 @@ int app::run()
 	for (size_t i = 0; i < game_list().size(); i++)
 		if (m_start_game == game_list()[i].id && m_avail[i]) { m_sel = int(i); start_game(int(i)); }
 
+#ifdef __EMSCRIPTEN__
+	// never returns: the browser calls frame() on every animation frame
+	EM_ASM({ Module.nbaRunning = true; });   // web/pre.js: nbarc_* may be called from now on
+	emscripten_set_main_loop_arg([](void *a) { static_cast<app *>(a)->frame(); }, this, 0, true);
+#endif
 	while (!m_quit) frame();
 
 	if (m_screen == screen::game) stop_game();
 	m_net.stop();
 	save_config(m_cfgpath, m_cfg);
-	for (auto *c : m_pads) SDL_GameControllerClose(c);
+	for (auto *c : m_pads) if (c) SDL_GameControllerClose(c);
 	if (m_audio) SDL_CloseAudioDevice(m_audio);
 	if (m_tex) SDL_DestroyTexture(m_tex);
 	if (m_uitex) SDL_DestroyTexture(m_uitex);
@@ -863,10 +962,17 @@ int app::run()
 	return 0;
 }
 
+static app *g_app = nullptr;
+
+#ifdef __EMSCRIPTEN__
+extern "C" EMSCRIPTEN_KEEPALIVE void nbarc_rescan() { if (g_app) g_app->web_rescan(); }
+extern "C" EMSCRIPTEN_KEEPALIVE void nbarc_flush() { if (g_app) g_app->web_flush(); }
+#endif
+
 int main(int argc, char **argv)
 {
 	SDL_SetMainReady();
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 	// started from a file manager or Steam: keep the messages in a log next to the program
 	if (!isatty(2))
 		if (char *bp = SDL_GetBasePath())
@@ -878,7 +984,13 @@ int main(int argc, char **argv)
 #endif
 	try
 	{
+#ifdef __EMSCRIPTEN__
+		// lives for the whole page: run() never returns in the browser
+		static app a;
+		g_app = &a;
+#else
 		app a;
+#endif
 		for (int i = 1; i + 1 < argc; i++)
 			if (std::string(argv[i]) == "--game") a.m_start_game = argv[i + 1];
 		return a.run();

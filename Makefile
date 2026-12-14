@@ -54,3 +54,26 @@ $(BUILD)/cattest: tools/headless/cattest.cpp src/app/games.cpp src/app/romload.c
 # ---------------- static recompiler (tools/recomp) ----------------
 $(BUILD)/nbarecomp: tools/recomp/nbarecomp.cpp src/app/games.cpp src/app/romload.cpp $(BUILD)/libcore.a $(BUILD)/miniz.o
 	$(CXX) $(CXXFLAGS) $(APP_INC) -Isrc $< src/app/games.cpp src/app/romload.cpp $(BUILD)/miniz.o $(BUILD)/libcore.a -o $@
+
+# ---------------- application (browser: Emscripten + its SDL2 port) ----------------
+# source <emsdk>/emsdk_env.sh first, then: make web  ->  dist/web/index.html (+ .js, .wasm)
+# Serve dist/web over https or http://localhost (the Gamepad API needs a secure context),
+# e.g. python3 -m http.server -d dist/web 8080
+WEB_BUILD ?= build/web
+WEB_OUT ?= dist/web
+EMXX ?= em++
+EMCC ?= emcc
+EMAR ?= emar
+WEB_OPT ?= -O3
+WEB_LDFLAGS = -sUSE_SDL=2 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=1MB \
+  -sGL_ENABLE_GET_PROC_ADDRESS=1 -sMIN_WEBGL_VERSION=1 -sMAX_WEBGL_VERSION=2 \
+  -sFORCE_FILESYSTEM=1 -lidbfs.js -sENVIRONMENT=web \
+  -sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE='$$addRunDependency,$$removeRunDependency' \
+  --pre-js web/pre.js --shell-file web/shell.html
+web:
+	$(MAKE) BUILD=$(WEB_BUILD) CXX=$(EMXX) AR=$(EMAR) CXXFLAGS="-std=c++20 $(WEB_OPT) -Wno-deprecated-declarations" $(WEB_BUILD)/libcore.a
+	@mkdir -p $(WEB_OUT)
+	$(EMCC) $(WEB_OPT) -c src/third_party/miniz/miniz.c -o $(WEB_BUILD)/miniz.o
+	$(EMXX) -std=c++20 $(WEB_OPT) -Wno-deprecated-declarations -sUSE_SDL=2 $(APP_INC) $(APP_SRC:src/third_party/miniz/miniz.c=) \
+	  $(WEB_BUILD)/miniz.o $(WEB_BUILD)/libcore.a $(WEB_LDFLAGS) -o $(WEB_OUT)/index.html
+.PHONY: web

@@ -71,11 +71,15 @@ public:
 	void open_pause_menu();
 	void close_menu();
 
+	// ---- browser build (Emscripten): called from the page's JavaScript
+	void web_rescan();                   // ROM ZIPs were added / removed
+	void web_flush();                    // save NVRAM + configuration and persist them (tab hidden / closing)
+	void frame();                         // one pass of the main loop
+
 private:
 	// ---- main.cpp
 	void open_window();
 	void present(const u32 *game_px, int w, int h, const ui_canvas *ui);
-	void frame();                         // one pass of the main loop
 	bool game_step();                     // runs one emulated frame if due; true when it ran
 	bool start_game(int index, bool net_client = false);
 	void stop_game();
@@ -93,6 +97,10 @@ private:
 	void apply_fullscreen();
 	void set_language(int lang);
 	bool pad_input_down(SDL_GameController *c, int p) const;
+	void pad_added(int device_index);
+	void pad_removed(SDL_JoystickID id);
+	int pad_count() const { int n = 0; for (auto *c : m_pads) n += c != nullptr; return n; }
+	SDL_GameController *first_pad() const { for (auto *c : m_pads) if (c) return c; return nullptr; }
 	void net_lobby_step();               // netplay lobby (host / client waiting)
 
 	// ---- menu.cpp
@@ -123,7 +131,9 @@ private:
 	gl_presenter m_gl;
 	int m_texw = 0, m_texh = 0, m_uiw = 0, m_uih = 0;
 	SDL_AudioDeviceID m_audio = 0;
-	std::vector<SDL_GameController *> m_pads;
+	// pad of each player: a pad keeps its player number until it is disconnected; a new pad
+	// takes the first free slot (at most 4 pads, one per cabinet panel)
+	SDL_GameController *m_pads[4] = {};
 	std::unique_ptr<game_catalog> m_cat;
 	std::unique_ptr<arcade_machine> m_mach;
 	std::string m_version;                // program revision of the running game
