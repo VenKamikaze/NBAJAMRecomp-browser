@@ -359,9 +359,17 @@ void app::ui_key(int k)
 		if (k == UK_OK)
 		{
 			if (m_edit_field == 1) m_cfg.net_host = m_edit;
+			else if (m_edit_field == 3) m_cfg.net_room = m_edit;
 			else { m_cfg.rom_dir = m_edit; refresh_availability(); }
 		}
+		int field = m_edit_field;
 		if (k == UK_OK || k == UK_BACK) { m_edit_field = 0; SDL_StopTextInput(); }
+		if (k == UK_OK && field == 3 && !m_cfg.net_room.empty()) net_join_room(m_cfg.net_room);
+		if (k == UK_OK && field == 1 && !m_cfg.net_host.empty())
+		{
+			std::string err;
+			if (!m_net.join(make_endpoint(false), m_cfg.net_host, err)) message(tr("Red: ", "Network: ") + err, 6000);
+		}
 		return;
 	}
 	if (m_screen == screen::game && m_menu_open) { pages_key(k); return; }
@@ -380,7 +388,7 @@ enum { LI_NET, LI_SETTINGS, LI_ABOUT, LI_QUIT };
 static const std::vector<int> &launcher_items()
 {
 #ifdef __EMSCRIPTEN__
-	static const std::vector<int> v = { LI_SETTINGS, LI_ABOUT };   // browser: no online play, no quit
+	static const std::vector<int> v = { LI_NET, LI_SETTINGS, LI_ABOUT };   // browser: no quit
 #else
 	static const std::vector<int> v = { LI_NET, LI_SETTINGS, LI_ABOUT, LI_QUIT };
 #endif
@@ -467,27 +475,48 @@ void app::net_key(int k)
 		}
 		return;
 	}
-	const int n = 5;
+	auto rows = net_rows();
+	const int n = int(rows.size());
+	m_net_row = std::clamp(m_net_row, 0, n - 1);
+	int row = rows[size_t(m_net_row)];
 	if (k == UK_UP) m_net_row = (m_net_row + n - 1) % n;
 	if (k == UK_DOWN) m_net_row = (m_net_row + 1) % n;
 	if (k == UK_BACK) { m_screen = screen::launcher; return; }
-	if ((k == UK_LEFT || k == UK_RIGHT) && m_net_row == 2) m_cfg.net_port = std::clamp(m_cfg.net_port + (k == UK_RIGHT ? 1 : -1), 1024, 65535);
-	if ((k == UK_LEFT || k == UK_RIGHT) && m_net_row == 3) m_cfg.net_delay = std::clamp(m_cfg.net_delay + (k == UK_RIGHT ? 1 : -1), 1, 10);
+	if ((k == UK_LEFT || k == UK_RIGHT) && row == NR_PORT) m_cfg.net_port = std::clamp(m_cfg.net_port + (k == UK_RIGHT ? 1 : -1), 1024, 65535);
+	if ((k == UK_LEFT || k == UK_RIGHT) && row == NR_DELAY) m_cfg.net_delay = std::clamp(m_cfg.net_delay + (k == UK_RIGHT ? 1 : -1), 1, 10);
 	if (k != UK_OK) return;
 	int gi = std::min(m_sel, int(game_list().size()) - 1);
 	std::string err;
-	if (m_net_row == 0)
+	switch (row)
 	{
-		if (!m_avail[size_t(gi)]) message(m_why[size_t(gi)], 6000);
-		else if (!m_net.host(u16(m_cfg.net_port), err)) message(tr("Red: ", "Network: ") + err, 6000);
+		case NR_HOST_ROOM:
+			if (!m_avail[size_t(gi)]) message(m_why[size_t(gi)], 6000);
+			else net_host_room();
+			break;
+		case NR_JOIN_ROOM:
+			// typed on a keyboard; starts with the last code, so A on a pad joins it again
+			m_edit_field = 3; m_edit = m_cfg.net_room; SDL_StartTextInput();
+			break;
+		case NR_HOST_IP:
+			if (!m_avail[size_t(gi)]) message(m_why[size_t(gi)], 6000);
+			else if (!m_net.host(make_endpoint(false), err)) message(tr("Red: ", "Network: ") + err, 6000);
+			break;
+		case NR_JOIN_IP:
+			m_edit_field = 1; m_edit = m_cfg.net_host; SDL_StartTextInput();
+			break;
+		case NR_BACK: m_screen = screen::launcher; break;
+		default: break;
 	}
-	else if (m_net_row == 1)
-	{
-		if (m_cfg.net_host.empty()) { m_edit_field = 1; m_edit.clear(); SDL_StartTextInput(); }
-		else if (!m_net.join(m_cfg.net_host, u16(m_cfg.net_port), err)) message(tr("Red: ", "Network: ") + err, 6000);
-	}
-	else if (m_net_row == 4) m_screen = screen::launcher;
-	else if (m_net_row == 2 || m_net_row == 3) {}
+}
+
+// the online menu's rows: relay rooms everywhere, direct IP only natively (a browser has no UDP)
+std::vector<int> app::net_rows() const
+{
+#ifdef __EMSCRIPTEN__
+	return { NR_HOST_ROOM, NR_JOIN_ROOM, NR_DELAY, NR_BACK };
+#else
+	return { NR_HOST_ROOM, NR_JOIN_ROOM, NR_HOST_IP, NR_JOIN_IP, NR_PORT, NR_DELAY, NR_BACK };
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -872,7 +901,7 @@ void app::draw_net(ui_canvas &c)
 {
 	float S = c.S, W = float(c.w);
 	draw_backdrop(c, false);
-	float pw = std::min(W - 80 * S, 1000 * S), ph = 610 * S, px = (W - pw) / 2, py = 36 * S;
+	float pw = std::min(W - 80 * S, 1000 * S), ph = 680 * S, px = (W - pw) / 2, py = 36 * S;
 	panel(c, px, py, pw, ph);
 	int gi = std::min(m_sel, int(game_list().size()) - 1);
 	c.text(F_HEAD, 42 * S, px + 34 * S, py + 16 * S, tr("JUEGO EN RED", "ONLINE GAME"), kAccent);
@@ -884,10 +913,29 @@ void app::draw_net(ui_canvas &c)
 	{
 		bool host = m_net.role() == netplay::mode::host;
 		auto line = [&](const std::string &s, ucol col = kText) { y = c.text_wrap(F_BODY, 26 * S, x, y, x1 - x, s, col) + 4 * S; };
-		if (host)
+		std::string room = m_net.room_code();
+		if (m_net.connecting())
 		{
-			line(tr("Esperando jugadores. Dales tu IP y el puerto:", "Waiting for players. Give them your IP and port:"), kDim);
-			line("IP: " + (ips.empty() ? std::string("?") : ips) + "    " + tr("puerto UDP ", "UDP port ") + std::to_string(m_cfg.net_port), kGold);
+			line(host ? tr("Creando una sala en el relay", "Creating a room on the relay") + std::string((SDL_GetTicks() / 400) % 4, '.')
+			          : tr("Entrando en la sala ", "Entering room ") + m_cfg.net_room + std::string((SDL_GetTicks() / 400) % 4, '.'), kGold);
+		}
+		else if (host)
+		{
+			if (m_net.relay())
+			{
+				line(tr("Esperando jugadores. Dales el codigo de la sala:", "Waiting for players. Give them the room code:"), kDim);
+				c.text(F_HEAD, 64 * S, x, y, room, kGold);
+				y += 76 * S;
+#ifdef __EMSCRIPTEN__
+				line(tr("o el enlace de invitacion (boton \"Invitar\" arriba a la derecha)", "or the invite link (the \"Invite\" button, top right)"), kDim);
+#endif
+				line(tr("Conexion: ", "Connection: ") + m_net.transport() + (m_net.relay_rtt_ms() >= 0 ? "  " + std::to_string(m_net.relay_rtt_ms()) + " ms" : std::string()), kDim);
+			}
+			else
+			{
+				line(tr("Esperando jugadores. Dales tu IP y el puerto:", "Waiting for players. Give them your IP and port:"), kDim);
+				line("IP: " + (ips.empty() ? std::string("?") : ips) + "    " + tr("puerto UDP ", "UDP port ") + std::to_string(m_cfg.net_port), kGold);
+			}
 			line(tr("Retardo de entrada: ", "Input delay: ") + std::to_string(m_cfg.net_delay), kDim);
 			y += 10 * S;
 			line(tr("Jugadores: ", "Players: ") + std::to_string(m_net.players()) + " / 4");
@@ -898,7 +946,8 @@ void app::draw_net(ui_canvas &c)
 		}
 		else
 		{
-			line(tr("Conectando con ", "Connecting to ") + m_cfg.net_host + ":" + std::to_string(m_cfg.net_port), kGold);
+			line(m_net.relay() ? tr("Sala ", "Room ") + m_cfg.net_room + "  (" + m_net.transport() + ")"
+			                   : tr("Conectando con ", "Connecting to ") + m_cfg.net_host, kGold);
 			if (m_net.local_slot() < 0) line(tr("Esperando respuesta", "Waiting for an answer") + std::string((SDL_GetTicks() / 400) % 4, '.'), kDim);
 			else
 			{
@@ -913,28 +962,43 @@ void app::draw_net(ui_canvas &c)
 	}
 	else
 	{
-		std::string ip = m_edit_field == 1 ? m_edit + ((SDL_GetTicks() / 400) % 2 ? "_" : " ") : (m_cfg.net_host.empty() ? tr("(escribe la IP)", "(type the IP)") : m_cfg.net_host);
-		const std::string opts[5] = {
-			tr("Crear partida (anfitrion, J1)", "Host a game (host, P1)"),
-			tr("Unirse a: ", "Join: ") + ip,
-			tr("Puerto UDP: ", "UDP port: ") + std::to_string(m_cfg.net_port),
-			tr("Retardo de entrada: ", "Input delay: ") + std::to_string(m_cfg.net_delay) + tr(" fotogramas", " frames"),
-			tr("Volver", "Back"),
-		};
-		for (int i = 0; i < 5; i++, y += 50 * S)
+		auto blink = [&](const std::string &v) { return v + ((SDL_GetTicks() / 400) % 2 ? "_" : " "); };
+		std::string ip = m_edit_field == 1 ? blink(m_edit) : (m_cfg.net_host.empty() ? tr("(escribe la IP)", "(type the IP)") : m_cfg.net_host);
+		std::string code = m_edit_field == 3 ? blink(m_edit) : (m_cfg.net_room.empty() ? tr("(escribe el codigo)", "(type the code)") : m_cfg.net_room);
+		auto rows = net_rows();
+		for (int i = 0; i < int(rows.size()); i++, y += 50 * S)
 		{
+			std::string label;
+			switch (rows[size_t(i)])
+			{
+				case NR_HOST_ROOM: label = tr("Crear sala (anfitrion, J1)", "Host a room (host, P1)"); break;
+				case NR_JOIN_ROOM: label = tr("Unirse a la sala: ", "Join room: ") + code; break;
+				case NR_HOST_IP: label = tr("Crear partida por IP (anfitrion, J1)", "Host by IP (host, P1)"); break;
+				case NR_JOIN_IP: label = tr("Unirse por IP: ", "Join by IP: ") + ip; break;
+				case NR_PORT: label = tr("Puerto UDP (por IP): ", "UDP port (by IP): ") + std::to_string(m_cfg.net_port); break;
+				case NR_DELAY: label = tr("Retardo de entrada: ", "Input delay: ") + std::to_string(m_cfg.net_delay) + tr(" fotogramas", " frames"); break;
+				default: label = tr("Volver", "Back"); break;
+			}
 			bool s = i == m_net_row;
 			if (s) { c.fill_h(x, y - 4 * S, x1 - x, 46 * S, 9 * S, kAccent, 0.26f, kAccent, 0.05f); c.fill(x, y + 4 * S, 5 * S, 30 * S, 2.5f * S, kAccent, 1); }
-			c.text(F_BODY, 27 * S, x + 20 * S, y, c.fit(F_BODY, 27 * S, opts[i], x1 - x - 60 * S), s ? kWhite : kText);
-			if (s && (i == 2 || i == 3)) { c.tri(x1 - 22 * S, y + 17 * S, 9 * S, 1, kAccent, 1); }
+			c.text(F_BODY, 27 * S, x + 20 * S, y, c.fit(F_BODY, 27 * S, label, x1 - x - 60 * S), s ? kWhite : kText);
+			if (s && (rows[size_t(i)] == NR_PORT || rows[size_t(i)] == NR_DELAY)) { c.tri(x1 - 22 * S, y + 17 * S, 9 * S, 1, kAccent, 1); }
 		}
 		y += 10 * S;
+#ifdef __EMSCRIPTEN__
 		y = c.text_wrap(F_BODY, 21 * S, x, y, x1 - x,
-		                tr("El anfitrion elige el juego (el marcado en el lanzador) y abre el puerto UDP en su router, o usa una red virtual (Tailscale, ZeroTier, Radmin VPN...). "
-		                   "Todos necesitan las mismas ROMs. Retardo 3-4 en LAN, 5-7 por internet.",
-		                   "The host picks the game (the one highlighted in the launcher) and opens the UDP port on the router, or uses a virtual LAN (Tailscale, ZeroTier, Radmin VPN...). "
-		                   "Everybody needs the same ROMs. Delay 3-4 on a LAN, 5-7 over the internet."), kDim, 1, 1.2f);
-		c.text(F_BODY, 21 * S, x, y + 6 * S, tr("Tu IP local: ", "Your local IP: ") + (ips.empty() ? std::string("?") : ips), kGold);
+		                tr("Las salas pasan por el relay de esta pagina. El anfitrion elige el juego (el marcado en el lanzador) y da el codigo o el enlace de invitacion. "
+		                   "Todos necesitan las mismas ROMs. Retardo 4-5 por internet.",
+		                   "Rooms go through this page's relay. The host picks the game (the one highlighted in the launcher) and gives out the code or the invite link. "
+		                   "Everybody needs the same ROMs. Delay 4-5 over the internet."), kDim, 1, 1.2f);
+#else
+		y = c.text_wrap(F_BODY, 21 * S, x, y, x1 - x,
+		                tr("Sala: por el relay (relay= en nbajam_recomp.ini), sin abrir puertos; se puede jugar con navegadores. Por IP: el anfitrion abre el puerto UDP en su router, o usa una red virtual (Tailscale, ZeroTier...). "
+		                   "El anfitrion elige el juego (el marcado en el lanzador). Todos necesitan las mismas ROMs. Retardo 3-4 en LAN, 5-7 por internet.",
+		                   "Room: through the relay (relay= in nbajam_recomp.ini), no ports to open; browsers can join. By IP: the host opens the UDP port on the router, or uses a virtual LAN (Tailscale, ZeroTier...). "
+		                   "The host picks the game (the one highlighted in the launcher). Everybody needs the same ROMs. Delay 3-4 on a LAN, 5-7 over the internet."), kDim, 1, 1.2f);
+		c.text(F_BODY, 21 * S, x, y + 6 * S, tr("Tu IP local: ", "Your local IP: ") + (ips.empty() ? std::string("?") : ips) + "    relay: " + (m_cfg.net_relay.empty() ? tr("(ninguno)", "(none)") : m_cfg.net_relay), kGold);
+#endif
 	}
 	draw_footer(c, false);
 }

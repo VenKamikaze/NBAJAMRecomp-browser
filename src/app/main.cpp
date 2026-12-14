@@ -157,6 +157,7 @@ static void save_config(const std::string &path, config &c)
 	  << "\nscanline_strength=" << c.scan_strength << "\n# opengl=0 usa el renderizador SDL basico (sin shaders)\nopengl=" << c.use_opengl
 	  << "\n\n[audio]\nvolume=" << c.volume
 	  << "\n\n[red]\nport=" << c.net_port << "\ninput_delay=" << c.net_delay << "\nlast_host=" << c.net_host
+	  << "\n# vnet relay for rooms (host:port of its UDP listener, e.g. relay.example.org:7777)\nrelay=" << c.net_relay << "\nlast_room=" << c.net_room
 	  << "\n\n[dips]\nfree_play=" << c.dips.free_play << "\nfour_players=" << c.dips.four_players
 	  << "\n# country: 0 USA, 1 French, 2 German\ncountry=" << c.dips.country << "\nvideo_clips=" << c.dips.video_clips
 	  << "\n\n[cheats]\n";
@@ -199,6 +200,8 @@ static void load_config(const std::string &path, config &c)
 		else if (k == "port") c.net_port = std::clamp(iv, 1024, 65535);
 		else if (k == "input_delay") c.net_delay = std::clamp(iv, 1, 10);
 		else if (k == "last_host") c.net_host = v;
+		else if (k == "relay") c.net_relay = v;
+		else if (k == "last_room") c.net_room = v;
 		else if (k == "volume") c.volume = std::clamp(float(atof(v.c_str())), 0.0f, 1.0f);
 		else if (k == "free_play") c.dips.free_play = iv != 0;
 		else if (k == "four_players") c.dips.four_players = iv != 0;
@@ -732,6 +735,16 @@ void app::web_rescan()
 	message(tr("ROMs: ", "ROMs: ") + std::to_string(found) + " / " + std::to_string(m_avail.size()) + tr(" juegos disponibles", " games available"), 3000);
 }
 
+void app::web_join(const std::string &code)
+{
+	if (m_net_game || m_net.active()) return;
+	if (m_screen == screen::game && m_mach) stop_game();
+	m_menu_open = false;
+	m_screen = screen::net;
+	m_net_row = 0;
+	net_join_room(code);
+}
+
 void app::web_flush()
 {
 	bool save = !(m_net_game && m_net.role() == netplay::mode::client);
@@ -743,11 +756,94 @@ void app::web_flush()
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// online play: how to reach the others (vnet)
+// ---------------------------------------------------------------------------
+#ifdef __EMSCRIPTEN__
+// the page's relay (web/pre.js: ?relay=, web/config.js or the page's own host): which = 0 the
+// WebSocket URL, 1 the WebTransport URL, 2 a development certificate's SHA-256
+EM_JS(char *, js_relay, (int which), {
+	var r = Module.nbaRelayConfig ? Module.nbaRelayConfig() : {};
+	var v = (which == 0 ? r.relay : which == 1 ? r.relayWt : r.certHash) || "";
+	return stringToNewUTF8(v);
+});
+EM_JS(void, js_net_room, (const char *code), { if (Module.nbaNetRoom) Module.nbaNetRoom(UTF8ToString(code)); });
+EM_JS_DEPS(nbarc_net, "$stringToNewUTF8,$UTF8ToString");
+static std::string js_relay_str(int which) { char *p = js_relay(which); std::string s = p ? p : ""; free(p); return s; }
+extern "C" void nbarc_web_wake(void *);   // web_hidden.cpp
+extern "C" void nbarc_net_join();
+void web_hidden_init();
+#endif
+
+bool app::relay_configured()
+{
+#ifdef __EMSCRIPTEN__
+	return !js_relay_str(0).empty();
+#else
+	return !m_cfg.net_relay.empty();
+#endif
+}
+
+net_endpoint app::make_endpoint(bool relay, const std::string &room)
+{
+	net_endpoint e;
+	if (const char *imp = getenv("NBA_NET_IMPAIR")) e.impair = imp;   // tests: "lat=40,loss=5,seed=1"
+	if (!relay)
+	{
+		e.kind = net_endpoint::use_direct;
+		e.port = u16(m_cfg.net_port);
+		return e;
+	}
+	e.kind = net_endpoint::use_relay;
+	e.room = room;
+#ifdef __EMSCRIPTEN__
+	e.relay = js_relay_str(0);
+	e.relay_wt = js_relay_str(1);
+	e.relay_cert = js_relay_str(2);
+	e.wake = nbarc_web_wake;
+#else
+	e.relay = m_cfg.net_relay;
+#endif
+	return e;
+}
+
+void app::net_host_room()
+{
+	std::string err;
+	m_room_announced.clear();
+	if (!relay_configured()) message(tr("Red: no hay relay configurado (relay= en nbajam_recomp.ini, [red])", "Network: no relay is configured (relay= in nbajam_recomp.ini, [red])"), 7000);
+	else if (!m_net.host(make_endpoint(true), err)) message(tr("Red: ", "Network: ") + err, 6000);
+}
+
+void app::net_join_room(const std::string &code_in)
+{
+	std::string code;
+	for (char ch : code_in) if (isalnum((unsigned char)ch)) code += char(toupper((unsigned char)ch));
+	std::string err;
+	m_cfg.net_room = code;
+	if (!relay_configured()) message(tr("Red: no hay relay configurado (relay= en nbajam_recomp.ini, [red])", "Network: no relay is configured (relay= in nbajam_recomp.ini, [red])"), 7000);
+	else if (!m_net.join(make_endpoint(true, code), "", err)) message(tr("Red: ", "Network: ") + err, 6000);
+}
+
 // netplay lobby: the host starts the game, the client follows
 void app::net_lobby_step()
 {
 	m_net.poll();
-	if (!m_net.active()) return;
+	if (!m_net.active())
+	{
+		if (m_net_was_active && !m_net.error().empty()) message(tr("Red: ", "Network: ") + m_net.error(), 7000);
+		m_net_was_active = false;
+		return;
+	}
+	m_net_was_active = true;
+	if (std::string code = m_net.room_code(); !code.empty() && code != m_room_announced && m_net.role() == netplay::mode::host)
+	{
+		m_room_announced = code;
+		SDL_Log("net: room %s (%s)", code.c_str(), m_net.transport().c_str());
+#ifdef __EMSCRIPTEN__
+		js_net_room(code.c_str());
+#endif
+	}
 	bool host = m_net.role() == netplay::mode::host;
 	if (host || !m_net.start_received()) return;
 	int idx = -1;
@@ -792,8 +888,13 @@ bool app::game_step()
 			cabinet_inputs in = m_net.frame_inputs(local.p[0]);
 			m_mach->set_inputs(in);
 			m_mach->run_frame();
-			m_net.frame_done(m_mach->state_hash());
+			u32 h = m_mach->state_hash();
+			m_net.frame_done(h);
 			ran = true;
+			// a trace to compare machines (the console; the browser's devtools)
+			static const u32 trace_every = std::max(1, getenv("NBA_NET_TRACE") ? atoi(getenv("NBA_NET_TRACE")) : 300);
+			if (m_net.frame() % trace_every == 0)
+				SDL_Log("net: frame %u hash %08x players %d %s%s waited %u ms", m_net.frame(), h, m_net.players(), m_net.transport().c_str(), m_net.desynced() ? " DESYNC" : "", m_net.stall_total_ms());
 		}
 	}
 	else if (!m_menu_open)
@@ -808,7 +909,7 @@ bool app::game_step()
 	{
 		m_abuf.clear();
 		m_mach->take_audio(m_abuf);
-		if (m_audio && !m_abuf.empty())
+		if (m_audio && !m_abuf.empty() && !m_hidden)
 		{
 			for (float &v : m_abuf) v = std::clamp(v * m_cfg.volume * 1.6f, -1.0f, 1.0f);
 			// keep latency bounded (about 120 ms)
@@ -849,7 +950,7 @@ void app::frame()
 	if (m_quit) return;
 	double now = double(SDL_GetPerformanceCounter()) / double(SDL_GetPerformanceFrequency());
 	bool show_ui = m_screen != screen::game || m_menu_open || (!m_message.empty() && SDL_GetTicks() < m_message_until) || m_net_game;
-	if (m_screen == screen::net && m_net.active()) net_lobby_step();
+	if (m_screen == screen::net && (m_net.active() || m_net_was_active)) net_lobby_step();
 #ifdef __EMSCRIPTEN__
 	// browser: frame() is called once per display refresh (requestAnimationFrame) and must
 	// never sleep. Emulated frames run when due at the game's own rate (~54.7 Hz), catching
@@ -861,13 +962,15 @@ void app::frame()
 		if (hz < 30 || hz > 120) hz = 60;
 		if (m_next_frame <= 0 || now - m_next_frame > 0.25) m_next_frame = now;
 		bool ran = false;
-		for (int n = 0; n < 3 && now >= m_next_frame; n++)
+		// online: a machine that fell behind (more merged frames than the delay) catches up
+		for (int n = 0; n < 3 && (now >= m_next_frame || (m_net_game && m_net.buffered() > m_net.delay() + 1)); n++)
 		{
 			if (!game_step()) break;
 			if (m_screen != screen::game || !m_mach) return;
 			ran = true;
 			m_next_frame += 1.0 / hz;
 		}
+		if (m_net_game && ran && m_net.active()) m_net.flush();   // this frame's input goes out now
 		if (m_menu_open) m_next_frame = now;
 		if (ran || m_menu_open)
 		{
@@ -890,7 +993,12 @@ void app::frame()
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			return;
 		}
-		if (ran || m_menu_open)
+		// online: a machine more than a frame late skips drawing (up to 3 frames in a row) to catch up,
+		// as lockstep holds every player to the slowest one
+		double late = m_next_frame > 0 && m_mach->refresh_hz() > 0 ? double(SDL_GetPerformanceCounter()) / double(SDL_GetPerformanceFrequency()) - m_next_frame : 0;
+		bool skip = m_net_game && ran && !m_menu_open && late > 1.0 / m_mach->refresh_hz() && m_skip_run < 3;
+		m_skip_run = skip ? m_skip_run + 1 : 0;
+		if ((ran || m_menu_open) && !skip)
 		{
 			const ui_canvas *ui = nullptr;
 			if (show_ui) { ui_draw(m_ui); ui = &m_ui; }
@@ -953,11 +1061,19 @@ int app::run()
 	for (size_t i = 0; i < m_avail.size(); i++) if (m_avail[i]) { m_sel = int(i); break; }
 	// --game <id> (e.g. a Steam launch option): straight into that game
 	for (size_t i = 0; i < game_list().size(); i++)
-		if (m_start_game == game_list()[i].id && m_avail[i]) { m_sel = int(i); start_game(int(i)); }
+		if (m_start_game == game_list()[i].id && m_avail[i]) { m_sel = int(i); if (m_start_room.empty()) start_game(int(i)); }
+	// --host-room / --join-room <code>: straight into the online screen
+	if (!m_start_room.empty())
+	{
+		m_screen = screen::net;
+		if (m_start_room == "+") net_host_room(); else net_join_room(m_start_room);
+	}
 
 #ifdef __EMSCRIPTEN__
 	// never returns: the browser calls frame() on every animation frame
 	EM_ASM({ Module.nbaRunning = true; });   // web/pre.js: nbarc_* may be called from now on
+	web_hidden_init();
+	nbarc_net_join();   // a room asked for before the game was running (the page's invite link)
 	emscripten_set_main_loop_arg([](void *a) { static_cast<app *>(a)->frame(); }, this, 0, true);
 #endif
 	while (!m_quit) frame();
@@ -976,11 +1092,20 @@ int app::run()
 	return 0;
 }
 
-static app *g_app = nullptr;
+app *g_app = nullptr;   // also web_hidden.cpp
 
 #ifdef __EMSCRIPTEN__
 extern "C" EMSCRIPTEN_KEEPALIVE void nbarc_rescan() { if (g_app) g_app->web_rescan(); }
 extern "C" EMSCRIPTEN_KEEPALIVE void nbarc_flush() { if (g_app) g_app->web_flush(); }
+// the page's invite link: Module.nbaPendingJoin holds the room code
+EM_JS(char *, js_pending_join, (void), { var c = Module.nbaPendingJoin || ""; Module.nbaPendingJoin = ""; return stringToNewUTF8(c); });
+extern "C" EMSCRIPTEN_KEEPALIVE void nbarc_net_join()
+{
+	char *p = js_pending_join();
+	std::string code = p ? p : "";
+	free(p);
+	if (g_app && !code.empty()) g_app->web_join(code);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -1006,7 +1131,12 @@ int main(int argc, char **argv)
 		app a;
 #endif
 		for (int i = 1; i + 1 < argc; i++)
+		{
 			if (std::string(argv[i]) == "--game") a.m_start_game = argv[i + 1];
+			if (std::string(argv[i]) == "--join-room") a.m_start_room = argv[i + 1];
+		}
+		for (int i = 1; i < argc; i++)
+			if (std::string(argv[i]) == "--host-room") a.m_start_room = "+";
 		return a.run();
 	}
 	catch (const std::exception &e)

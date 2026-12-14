@@ -36,6 +36,8 @@ struct config
 	int net_delay = 4;
 	int lang = -1;                // -1 = system language, 0 = Spanish, 1 = English
 	std::string net_host;
+	std::string net_relay;        // vnet relay: "host:port" of its UDP port (native); the browser takes the page's
+	std::string net_room;         // the last room code joined
 	std::string rom_dir;          // extra ROM folder (besides roms/ next to the program)
 	dip_settings dips;
 	SDL_Scancode keys[4][ACT_COUNT];
@@ -62,6 +64,7 @@ class app
 public:
 	int run();
 	std::string m_start_game;            // --game <id>
+	std::string m_start_room;            // --join-room <code>, or "+" for --host-room (with --game: that game)
 
 	// ---- menu.cpp
 	enum class screen { launcher, settings, net, about, game };
@@ -78,6 +81,9 @@ public:
 
 	// ---- browser build (Emscripten): called from the page's JavaScript
 	void web_rescan();                   // ROM ZIPs were added / removed
+	void web_join(const std::string &code);   // browser: the page's invite link (?room=)
+	bool web_hidden_pass();                    // browser: a hidden tab in a network game (web_hidden.cpp)
+	void web_net_pass();                       // browser: a datagram came while the page is visible
 	void web_flush();                    // save NVRAM + configuration and persist them (tab hidden / closing)
 	void frame();                         // one pass of the main loop
 
@@ -107,6 +113,10 @@ private:
 	int pad_count() const { int n = 0; for (auto *c : m_pads) n += c != nullptr; return n; }
 	SDL_GameController *first_pad() const { for (auto *c : m_pads) if (c) return c; return nullptr; }
 	void net_lobby_step();               // netplay lobby (host / client waiting)
+	net_endpoint make_endpoint(bool relay, const std::string &room = {});
+	bool relay_configured();
+	void net_host_room();
+	void net_join_room(const std::string &code);
 
 	// ---- padlayout.cpp: button layout of a pad SDL / the browser does not know
 	void apply_pad_layouts();            // stored layouts -> SDL (startup)
@@ -132,6 +142,8 @@ private:
 	void launcher_key(int k);
 	void pages_key(int k);
 	void net_key(int k);
+	enum { NR_HOST_ROOM, NR_JOIN_ROOM, NR_HOST_IP, NR_JOIN_IP, NR_PORT, NR_DELAY, NR_BACK };
+	std::vector<int> net_rows() const;
 	struct row;
 	std::vector<row> page_rows(int page);
 	std::vector<int> page_list() const;
@@ -174,7 +186,7 @@ private:
 	int m_capture_act = -1, m_capture_player = 0;   // rebinding
 	u32 m_capture_until = 0;
 	int m_ctrl_player = 0;                // controls page: player shown
-	int m_edit_field = 0;                 // 0 none, 1 IP, 2 ROM folder
+	int m_edit_field = 0;                 // 0 none, 1 IP, 2 ROM folder, 3 room code
 	std::string m_edit;
 	int m_stick_dir = -1;                 // menu navigation with the stick
 	// pad layout setup
@@ -190,4 +202,8 @@ private:
 	int m_net_row = 0;
 	bool m_net_game = false;
 	std::vector<std::string> m_local_ips;
+	bool m_net_was_active = false;
+	int m_skip_run = 0;                   // online: frames in a row not drawn to catch up
+	bool m_hidden = false;                // a hidden-tab pass (web_hidden.cpp): no sound, no drawing
+	std::string m_room_announced;
 };

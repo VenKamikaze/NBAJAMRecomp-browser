@@ -22,7 +22,12 @@ var NBA_BASE = '/nbajam';
 // ---------------------------------------------------------------------------
 var nbaParams = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
 Module['nbaUrlErrors'] = [];
-if (nbaParams.get('game')) Module['arguments'] = ['--game', nbaParams.get('game')];
+Module['arguments'] = [];
+if (nbaParams.get('game')) Module['arguments'].push('--game', nbaParams.get('game'));
+// ?host=1: start by hosting a room (for the game of ?game=, else the first one available)
+if (nbaParams.get('host') === '1') Module['arguments'].push('--host-room');
+// ?nettrace=N: log the online game's frame and state hash every N frames (tests; default 300)
+if (nbaParams.get('nettrace')) { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_NET_TRACE'] = nbaParams.get('nettrace'); }); }
 
 function nbaRomUrls() {
   var out = [];
@@ -119,6 +124,36 @@ Module['nbaRemoveRom'] = function (name) {
   try { FS.unlink(NBA_BASE + '/roms/' + name); } catch (e) { return; }
   Module['nbaPersist']();
   if (nbaReady()) _nbarc_rescan();
+};
+
+// ---------------------------------------------------------------------------
+// Online play: the vnet relay (rooms). In order:
+//   ?relay=wss://host/vnet (or ws://...), ?relaywt=https://host:port/vnet, ?certhash=<sha-256 hex>
+//   window.NBA_CONFIG = { relay, relayWt, certHash } (config.js next to the page)
+//   else the page's own host: wss://<host>/vnet (ws:// when the page is http)
+// WebTransport is used when the browser and the relay have it (derived from a wss:// relay URL
+// or given as relaywt), else the WebSocket.
+// ?room=CODE (an invite link) joins that room once the start panel is closed.
+// ---------------------------------------------------------------------------
+Module['nbaRelayConfig'] = function () {
+  var c = (typeof window !== 'undefined' && window.NBA_CONFIG) || {};
+  var relay = nbaParams.get('relay') || c.relay || '';
+  if (!relay && typeof location !== 'undefined' && location.host)
+    relay = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/vnet';
+  return { relay: relay, relayWt: nbaParams.get('relaywt') || c.relayWt || '', certHash: nbaParams.get('certhash') || c.certHash || '' };
+};
+Module['nbaInviteRoom'] = (nbaParams.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+// join a room: the code (an invite link's, or typed in the page)
+Module['nbaJoin'] = function (code) {
+  Module['nbaPendingJoin'] = code;
+  if (nbaReady()) _nbarc_net_join();
+};
+// the invite link for a room: this page with ?room=, keeping the relay settings but no ROM URLs
+Module['nbaInviteLink'] = function (code) {
+  var u = new URL(location.href), keep = ['relay', 'relaywt', 'certhash'];
+  Array.from(u.searchParams.keys()).forEach(function (k) { if (keep.indexOf(k) < 0) u.searchParams.delete(k); });
+  u.searchParams.set('room', code);
+  return u.toString();
 };
 
 // save NVRAM and settings when the tab is hidden or closed (beforeunload cannot wait for
