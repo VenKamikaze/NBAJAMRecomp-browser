@@ -47,6 +47,10 @@ for the per-game list. Games built from source with `tools/build_roms.sh` (below
   TrueType fonts; Spanish / English
 * Every key (per player, 4 players) and every pad button can be remapped; pad shortcuts for the
   menu (Back+Start, Guide or L3+R3) and to change the filter while playing
+* Up to 4 pads, one per player: a new pad takes the first free player, and Menu > Controls >
+  Pad of player N gives any pad to any player (left / right trades pads with the next player;
+  A, then a button on a pad, hands that pad over). An unplugged pad gets its player back when it
+  reconnects
 * Cheats: infinite turbo for each player, for every revision (addresses from the source code's
   link maps, checked in the emulator)
 * OpenGL 2.1 / GLES 2 shaders: sharp, smooth, scanlines, CRT, curved CRT; integer

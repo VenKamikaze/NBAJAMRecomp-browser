@@ -16,6 +16,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -458,27 +459,73 @@ bool app::pad_input_down(SDL_GameController *c, int p) const
 	return SDL_GameControllerGetButton(c, SDL_GameControllerButton(p)) != 0;
 }
 
-// a new pad takes the first free player slot and keeps it until it is disconnected
+#ifdef __EMSCRIPTEN__
+// for the page's pad list: the pad of each player, one name per line ("" = none)
+EM_JS(void, js_pad_slots, (const char *names), { Module.nbaPadSlots = UTF8ToString(names).split('\n'); });
+#endif
+
+std::string app::pad_name(int slot) const
+{
+	SDL_GameController *c = m_pads[std::clamp(slot, 0, 3)];
+	if (!c) return {};
+	const char *n = SDL_JoystickName(SDL_GameControllerGetJoystick(c));   // the device, not the mapping's name
+	std::string s = n && *n ? n : "?";
+	for (char &ch : s) if (ch == '\n' || ch == '\r') ch = ' ';
+	return s;
+}
+
+// Chrome: "DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)";
+// Firefox: "054c-0ce6-DualSense Wireless Controller"
+std::string app::pad_label(int slot) const
+{
+	std::string s = pad_name(slot);
+	size_t k = s.find(" (");
+	if (k != std::string::npos && k > 0 && (s.find("STANDARD GAMEPAD", k) != std::string::npos || s.find("Vendor:", k) != std::string::npos))
+		s.erase(k);
+	auto hex4 = [&](size_t at) { if (s.size() < at + 5 || s[at + 4] != '-') return false; for (size_t i = at; i < at + 4; i++) if (!isxdigit((unsigned char)s[i])) return false; return true; };
+	if (s.size() > 10 && hex4(0) && hex4(5)) s.erase(0, 10);
+	return s;
+}
+
+void app::pad_slots_changed()
+{
+	for (int i = 0; i < 4; i++)
+		if (m_pads[i]) SDL_GameControllerSetPlayerIndex(m_pads[i], i);   // player LEDs, where the pad has them
+#ifdef __EMSCRIPTEN__
+	std::string names;
+	for (int i = 0; i < 4; i++) names += (i ? "\n" : "") + pad_name(i);
+	js_pad_slots(names.c_str());
+#endif
+}
+
+// a new pad takes the player it had before it was unplugged (same model, this session) when that
+// one is free, else the first free player; it keeps it until it is disconnected or moved
 void app::pad_added(int device_index)
 {
 	SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device_index);
 	for (auto *c : m_pads)
 		if (c && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) == id) return;   // already open
-	int slot = -1;
-	for (int i = 0; i < 4 && slot < 0; i++) if (!m_pads[i]) slot = i;
-	if (slot < 0) return;                 // 4 pads already: this one waits for a free slot
+	if (pad_count() == 4) return;         // 4 pads already: this one waits for a free slot
 	SDL_GameController *c = SDL_GameControllerOpen(device_index);
 	if (!c) return;
+	int slot = -1;
+	std::string guid = pad_guid(c);
+	for (size_t k = m_pad_return.size(); k-- > 0 && slot < 0;)
+		if (m_pad_return[k].first == guid && !m_pads[m_pad_return[k].second])
+		{
+			slot = m_pad_return[k].second;
+			m_pad_return.erase(m_pad_return.begin() + std::ptrdiff_t(k));
+		}
+	for (int i = 0; i < 4 && slot < 0; i++) if (!m_pads[i]) slot = i;
 	m_pads[slot] = c;
-	SDL_GameControllerSetPlayerIndex(c, slot);
-	const char *name = SDL_JoystickName(SDL_GameControllerGetJoystick(c));   // the device, not the mapping's name
-	std::string who = tr("Mando conectado: jugador ", "Pad connected: player ") + std::to_string(slot + 1) + (name ? std::string("  (") + name + ")" : std::string());
+	pad_slots_changed();
+	std::string who = tr("Mando conectado: jugador ", "Pad connected: player ") + std::to_string(slot + 1) + "  (" + pad_label(slot) + ")";
 	// browser: a pad the browser has no layout for gets SDL's standard one, probably wrong
-	if (pad_browser_mapping(c) == 0 && !m_cfg.pad_layouts.count(pad_guid(c)))
+	if (pad_browser_mapping(c) == 0 && !m_cfg.pad_layouts.count(guid))
 		message(who + tr(".\nEl navegador no conoce los botones de este mando: configuralos en Menu > Controles > Distribucion del mando.",
 		                 ".\nThe browser does not know this pad's buttons: set them up in Menu > Controls > Pad layout."), 8000);
 	else
-		message(who, 3000);
+		message(who + tr(".  Otro jugador: Menu > Controles.", ".  Another player: Menu > Controls."), 3500);
 }
 
 void app::pad_removed(SDL_JoystickID id)
@@ -486,12 +533,44 @@ void app::pad_removed(SDL_JoystickID id)
 	for (int i = 0; i < 4; i++)
 		if (m_pads[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(m_pads[i])) == id)
 		{
+			m_pad_return.emplace_back(pad_guid(m_pads[i]), i);
+			if (m_pad_return.size() > 8) m_pad_return.erase(m_pad_return.begin());
 			SDL_GameControllerClose(m_pads[i]);
 			m_pads[i] = nullptr;
+			if (m_assign_slot >= 0) m_assign_slot = -1;
 			message(tr("Mando desconectado: jugador ", "Pad disconnected: player ") + std::to_string(i + 1), 3000);
 			// a pad that found no free slot takes this one
 			for (int d = 0; d < SDL_NumJoysticks(); d++)
 				if (SDL_IsGameController(d)) pad_added(d);
+			pad_slots_changed();
+			return;
+		}
+}
+
+void app::pad_swap(int a, int b)
+{
+	a = std::clamp(a, 0, 3); b = std::clamp(b, 0, 3);
+	if (a == b || (!m_pads[a] && !m_pads[b])) return;
+	std::swap(m_pads[a], m_pads[b]);
+	pad_slots_changed();
+	// a short buzz on each pad that moved, so the players can tell which pad is theirs now
+	for (int s : { a, b })
+		if (m_pads[s]) SDL_GameControllerRumble(m_pads[s], 0x5000, 0x9000, 180);
+	std::string m;
+	for (int s : { a, b })
+		if (m_pads[s]) m += (m.empty() ? "" : "   ") + std::string(tr("J", "P")) + std::to_string(s + 1) + ": " + pad_label(s);
+	message(m, 2500);
+}
+
+void app::pad_assign_press(SDL_GameController *c)
+{
+	int slot = m_assign_slot;
+	m_assign_slot = -1;
+	for (int i = 0; i < 4; i++)
+		if (m_pads[i] == c)
+		{
+			if (i == slot) { SDL_GameControllerRumble(c, 0x5000, 0x9000, 180); message(std::string(tr("Ya es el mando del jugador ", "Already the pad of player ")) + std::to_string(slot + 1), 2000); }
+			else pad_swap(i, slot);
 			return;
 		}
 }
@@ -520,6 +599,7 @@ void app::poll_events()
 				int b = e.cbutton.button;
 				SDL_GameController *gc = SDL_GameControllerFromInstanceID(e.cbutton.which);
 				auto held = [&](SDL_GameControllerButton x) { return gc && SDL_GameControllerGetButton(gc, x); };
+				if (ui_assigning()) { if (gc) pad_assign_press(gc); break; }
 				if (ui_capturing()) { ui_capture_pad(b); break; }
 				// shortcuts (also while playing)
 				bool menu_combo = (m_cfg.hk_menu == HKM_BACK_START && (b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_BACK) &&
@@ -564,6 +644,7 @@ void app::poll_events()
 			{
 				SDL_Keycode k = e.key.keysym.sym;
 				bool alt = (e.key.keysym.mod & KMOD_ALT) != 0;
+				if (ui_assigning()) { if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) m_assign_slot = -1; break; }
 				if (ui_capturing()) { if (!e.key.repeat) ui_capture_key(e.key.keysym.scancode); break; }
 				if (ui_editing())
 				{
@@ -615,7 +696,7 @@ void app::poll_events()
 	}
 	layout_tick();
 	// menus: the left stick moves like the d-pad, with repeat
-	if (!in_game && !ui_capturing() && !ui_layout())
+	if (!in_game && !ui_capturing() && !ui_assigning() && !ui_layout())
 	{
 		int dir = -1;
 		for (auto *c : m_pads)

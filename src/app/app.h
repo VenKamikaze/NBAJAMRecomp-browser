@@ -76,6 +76,7 @@ public:
 	void ui_capture_pad(int p);
 	bool ui_editing() const { return m_edit_field != 0; }
 	bool ui_layout() const { return m_lay_slot >= 0; }
+	bool ui_assigning() const { return m_assign_slot >= 0; }
 	void open_pause_menu();
 	void close_menu();
 
@@ -110,6 +111,11 @@ private:
 	bool pad_input_down(SDL_GameController *c, int p) const;
 	void pad_added(int device_index);
 	void pad_removed(SDL_JoystickID id);
+	void pad_swap(int a, int b);         // two players trade pads (either may have none)
+	void pad_assign_press(SDL_GameController *c);   // "press a button on the pad for player N"
+	void pad_slots_changed();            // LEDs, the browser page's pad list
+	std::string pad_name(int slot) const;      // the device's name ("" = no pad)
+	std::string pad_label(int slot) const;     // the same without the browser's vendor / product noise
 	int pad_count() const { int n = 0; for (auto *c : m_pads) n += c != nullptr; return n; }
 	SDL_GameController *first_pad() const { for (auto *c : m_pads) if (c) return c; return nullptr; }
 	void net_lobby_step();               // netplay lobby (host / client waiting)
@@ -161,9 +167,13 @@ private:
 	gl_presenter m_gl;
 	int m_texw = 0, m_texh = 0, m_uiw = 0, m_uih = 0;
 	SDL_AudioDeviceID m_audio = 0;
-	// pad of each player: a pad keeps its player number until it is disconnected; a new pad
-	// takes the first free slot (at most 4 pads, one per cabinet panel)
+	// pad of each player: a new pad takes the first free slot (or the one it had before it was
+	// unplugged) and keeps it until it is disconnected or moved in Menu > Controls (at most
+	// 4 pads, one per cabinet panel)
 	SDL_GameController *m_pads[4] = {};
+	std::vector<std::pair<std::string, int>> m_pad_return;   // unplugged pads: GUID, player (this session)
+	int m_assign_slot = -1;              // Menu > Controls: waiting for a button on the pad for this player
+	u32 m_assign_until = 0;
 	std::unique_ptr<game_catalog> m_cat;
 	std::unique_ptr<arcade_machine> m_mach;
 	std::string m_version;                // program revision of the running game
