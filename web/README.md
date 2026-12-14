@@ -38,8 +38,32 @@ fullscreen"`.
    If a pad is **not recognised** (buttons in the wrong place, the d-pad does nothing), set it
    up once: Menu > Controls > Player N > **Pad layout**, then press each button it asks for
    (wait or Backspace to skip one, Esc to cancel). The layout is saved for that pad model.
-3. Click **Play**. The click also lets the page play sound: browsers do not count a gamepad
-   button as the user gesture that unlocks audio.
+3. Click **Play** (or press Enter, or **A** / **Start** on a pad; on a pad the browser does not
+   recognise, any button). While the panel is open the game does not see the pads, and the panel
+   closes when the button is *released*, so the press does not also reach the launcher.
+   Browsers do not count a gamepad button as the user gesture that unlocks audio: if the panel
+   was closed with a pad, a banner says so and the first click or key turns the sound on.
+
+### Menus with a controller
+
+All the game's menus work with any of the four pads: the launcher, Settings, the pause menu
+(Back+Start) and the arcade's own operator menus. D-pad or left stick moves, **A** accepts,
+**B** goes back, **LB / RB** switch tabs. Pad layout runs from a pad too (Esc cancels it; or
+let each step time out). What a pad cannot do, because browsers only allow these after a click
+or a key: go fullscreen, open the file picker to add ROMs, unlock sound.
+
+### URL parameters
+
+| Parameter | Effect |
+|---|---|
+| `?rom=URL` | Download a ROM ZIP into the browser's store before starting. Repeat it, or use `?roms=a.zip,b.zip`. Relative URLs are taken from the page's folder. Files already stored (same name) are not downloaded again. |
+| `?refresh=1` | Download the `rom` files again even if they are stored. |
+| `?game=ID` | Skip the launcher and boot that game: `nbajam`, `nbajamte`, `nbajamse`, `nbahangt`, `nbamht` (the same IDs as `--game` on the desktop). |
+
+Example: `index.html?rom=roms/nbajamte.zip&game=nbajamte`. A ROM on another site downloads only
+if that server allows it (CORS: `Access-Control-Allow-Origin`); serving the ZIPs next to the page
+avoids that. A failed download is shown in the start panel and the rest still loads. Only point
+these at ROMs you are entitled to use: no game data is included or downloaded by default.
 
 NVRAM (high scores, the arcade's own settings) and `nbajam_recomp.ini` are saved to IndexedDB
 when leaving a game and whenever the tab is hidden or closed.
@@ -103,6 +127,11 @@ unchanged apart from the fixed player slots for pads.
   at -1): the start panel and the game flag both as not recognised, Pad layout produces the
   correct mapping for each, the launcher is then driven with the decoded d-pad, both players
   join with their remapped Start buttons, and after a reload the layouts are applied again.
+* Headless Chromium, URL parameters and the start panel: `?rom=se_roms.zip&rom=missing.zip`
+  stores the first and shows the 404 for the second; holding A keeps the panel open with no pad
+  visible to the game, releasing it closes the panel with the launcher untouched; the ROMs button
+  reopens it and Start closes it again; `?game=nbajamse` boots straight into the game without
+  downloading the stored ZIP again.
 * Headless Chromium with four mocked "standard" gamepads: launcher navigation with the d-pad,
   game start, four players joining with Start (and two players with pads 1 and 3 only: slots 2
   and 4 still show "PRESS START"), the pause menu with Back+Start on pad 3, and ROMs + NVRAM
@@ -120,6 +149,8 @@ unchanged apart from the fixed player slots for pads.
   up again in another browser (the names differ).
 * Frame pacing on a 60 Hz display: the game runs at ~54.7 Hz, so about one display frame in 11
   repeats the previous picture (the same as the desktop build without vsync).
+* The "sound is off" banner could not be tested headless (headless Chromium never suspends
+  audio).
 * Audio uses SDL2's `ScriptProcessorNode` backend (deprecated in browsers, but still works). An
   AudioWorklet backend would need SDL3 or a custom output.
 * The menu layer is drawn in software at the canvas' full resolution, so on high-DPI screens

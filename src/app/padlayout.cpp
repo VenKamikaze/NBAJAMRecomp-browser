@@ -50,7 +50,7 @@ const char *kWebDefault = "a:b0,b:b1,back:b8,dpdown:b13,dpleft:b14,dpright:b15,d
 // into its own name and does not expose the pad's index, so match on the button / axis count
 // and, if that is not enough, on the name (letters and digits only).
 EM_JS(int, js_pad_mapping, (const char *name, int nbuttons, int naxes), {
-	const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+	const pads = Module.nbaFixedGamepads ? Module.nbaFixedGamepads() : navigator.getGamepads ? navigator.getGamepads() : [];
 	const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
 	const want = norm(UTF8ToString(name));
 	const cands = [];
@@ -65,7 +65,7 @@ EM_JS(int, js_pad_mapping, (const char *name, int nbuttons, int naxes), {
 // the browser's current axis values for that pad (16-bit like SDL); 0 = not found. SDL reports
 // 0 for an axis until it first changes, but triggers often rest at -1 on non-standard pads.
 EM_JS(int, js_pad_axes, (const char *name, int nbuttons, int naxes, int *out), {
-	const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+	const pads = Module.nbaFixedGamepads ? Module.nbaFixedGamepads() : navigator.getGamepads ? navigator.getGamepads() : [];
 	const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
 	const want = norm(UTF8ToString(name));
 	let best = null;

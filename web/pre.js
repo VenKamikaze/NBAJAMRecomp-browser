@@ -10,6 +10,52 @@
 
 var NBA_BASE = '/nbajam';
 
+// ---------------------------------------------------------------------------
+// URL parameters
+//   ?rom=<url>          a ROM ZIP to download into /nbajam/roms (repeat it, or give
+//   ?roms=<url>,<url>   several separated by commas). Relative URLs are relative to the page;
+//                       other sites must allow it (CORS). A file already stored in this
+//                       browser under the same name is not downloaded again.
+//   ?refresh=1          download them again anyway
+//   ?game=<id>          start that game straight away (nbajam, nbajamte, nbajamse, nbahangt,
+//                       nbamht), like --game on the desktop
+// ---------------------------------------------------------------------------
+var nbaParams = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
+Module['nbaUrlErrors'] = [];
+if (nbaParams.get('game')) Module['arguments'] = ['--game', nbaParams.get('game')];
+
+function nbaRomUrls() {
+  var out = [];
+  nbaParams.getAll('rom').concat(nbaParams.getAll('roms')).forEach(function (v) {
+    v.split(',').forEach(function (u) { u = u.trim(); if (u) out.push(u); });
+  });
+  return out;
+}
+
+function nbaStatus(t) { if (Module['setStatus']) Module['setStatus'](t); }
+
+async function nbaDownload(url, refresh) {
+  var abs = new URL(url, location.href);
+  var name = decodeURIComponent(abs.pathname.split('/').pop() || 'rom').replace(/[\/\\:*?"<>|]/g, '_') || 'rom';
+  var known = function (n) { try { FS.stat(NBA_BASE + '/roms/' + n); return true; } catch (e) { return false; } };
+  if (!refresh && (known(name) || known(name + '.zip'))) return;
+  var resp = await fetch(abs.href);
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  var total = +resp.headers.get('Content-Length') || 0, got = 0, parts = [];
+  var reader = resp.body.getReader();
+  for (;;) {
+    var r = await reader.read();
+    if (r.done) break;
+    parts.push(r.value); got += r.value.length;
+    nbaStatus('Downloading ' + name + '  ' + (got / 1048576).toFixed(1) + (total ? ' / ' + (total / 1048576).toFixed(1) : '') + ' MB');
+  }
+  var data = new Uint8Array(got), pos = 0;
+  parts.forEach(function (p) { data.set(p, pos); pos += p.length; });
+  // the ROM scanner recognises ZIPs by their extension
+  if (data[0] === 0x50 && data[1] === 0x4b && !/\.zip$/i.test(name)) name += '.zip';
+  FS.writeFile(NBA_BASE + '/roms/' + name, data);
+}
+
 Module['preRun'] = Module['preRun'] || [];
 Module['preRun'].push(function () {
   FS.mkdir(NBA_BASE);
@@ -20,7 +66,16 @@ Module['preRun'].push(function () {
     ['roms', 'saves'].forEach(function (d) {
       try { FS.mkdir(NBA_BASE + '/' + d); } catch (e) { /* exists */ }
     });
-    removeRunDependency('nbajam-idbfs');
+    // ROMs named in the URL are fetched before main() starts, so ?game= finds them
+    var urls = nbaRomUrls(), refresh = nbaParams.get('refresh') === '1';
+    (async function () {
+      for (var i = 0; i < urls.length; i++) {
+        try { await nbaDownload(urls[i], refresh); }
+        catch (e) { console.warn('NBA JAM Recomp: ' + urls[i] + ': ' + e); Module['nbaUrlErrors'].push(urls[i] + ': ' + (e.message || e)); }
+      }
+      if (urls.length) { nbaStatus(''); Module['nbaPersist'](); }
+      removeRunDependency('nbajam-idbfs');
+    })();
   });
 });
 
@@ -111,10 +166,17 @@ window.addEventListener('pagehide', function () { if (nbaReady()) _nbarc_flush()
     return { id: p.id, index: p.index, connected: p.connected, mapping: p.mapping, timestamp: p.timestamp, axes: axes, buttons: buttons };
   }
 
+  // while the page's start panel is open the game sees no pad input (it would otherwise move
+  // through the launcher behind the panel); the panel reads the pads itself (nbaRawGamepads)
+  var held = !!Module['nbaStartHeld'];
+  Module['nbaHoldPads'] = function (on) { held = !!on; };
+  Module['nbaRawGamepads'] = function () { return origGetGamepads(); };
+  // the game's own checks (padlayout.cpp): fixed pads, whether or not they are held
+  Module['nbaFixedGamepads'] = function () { return Array.prototype.map.call(origGetGamepads(), fixPad); };
   navigator.getGamepads = function () {
     var pads = origGetGamepads();
     var out = [];
-    for (var i = 0; i < pads.length; i++) out.push(fixPad(pads[i]));
+    for (var i = 0; i < pads.length; i++) out.push(held ? null : fixPad(pads[i]));
     return out;
   };
   // SDL learns the button / axis count from the connection event: give it the fixed pad too
