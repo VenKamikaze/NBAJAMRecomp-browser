@@ -24,6 +24,9 @@
   .alert { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #4a1b12; border: 1px solid #c4462a; font-size: 13px; }
   #bar { position: fixed; top: 8px; right: 8px; opacity: .15; transition: opacity .2s; }
   #bar:hover { opacity: 1; }
+  #room { font-size: 13px; margin-right: 8px; color: #ffcc66; }
+  #room-code { width: 7em; text-transform: uppercase; font: inherit; padding: 4px 6px; background: #1a1410; color: #fff; border: 1px solid #666; border-radius: 6px; }
+  .invite { color: #ffcc66; }
   #sound { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); padding: 6px 14px; border-radius: 8px; background: rgba(40, 20, 8, .9); border: 1px solid #ff6a00; font-size: 13px; display: none; }
   .key { display: inline-block; padding: 0 6px; border: 1px solid #888; border-radius: 4px; font-size: 12px; }
   #status { position: fixed; left: 0; right: 0; bottom: 40%; text-align: center; color: #aaa; }
@@ -33,7 +36,7 @@
 <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
 <div id="status">Loading...</div>
 <div id="sound">Sound is off: click or press any key</div>
-<div id="bar"><button id="b-roms">ROMs</button><button id="b-fs">Fullscreen</button></div>
+<div id="bar"><span id="room"></span><button id="b-invite" style="display:none">Invite</button><button id="b-roms">ROMs</button><button id="b-fs">Fullscreen</button></div>
 
 <div id="overlay">
   <div class="panel">
@@ -49,12 +52,17 @@
     <p class="dim">Menu: Esc / F1 / P, or Back+Start on a pad. Players take pads in the order they connect.
       A pad the browser does not recognise may have its buttons in the wrong place: set it up once in
       Menu &gt; Controls &gt; Pad layout (kept for that pad model).</p>
+    <p><b>Online</b> <span class="dim">(rooms on a vnet relay: host one in the game, Online game &gt; Host a room, then share the code or the Invite link)</span><br>
+      <span id="invited" class="invite"></span>
+      Join room <input id="room-code" maxlength="6" placeholder="CODE" autocomplete="off" spellcheck="false"> <button id="b-join">Join</button></p>
     <button class="go" id="b-play">Play</button>
     <span class="dim">or <span class="key">Enter</span>, or <span class="key">A</span> / <span class="key">Start</span> on a pad
       (sound needs a click or a key: browsers do not count pad buttons)</span>
   </div>
 </div>
 
+<!-- the site's settings (the relay for online rooms): see config.js -->
+<script src="config.js"></script>
 <script>
   var overlay = document.getElementById('overlay'), statusEl = document.getElementById('status');
   var Module = {
@@ -83,7 +91,22 @@
     overlay.classList.add('hidden');
     if (Module.nbaHoldPads) Module.nbaHoldPads(false);
     Module.canvas.focus();
+    // an invite link: join its room now (once)
+    if (Module.nbaInviteRoom && Module.nbaJoin) { var c = Module.nbaInviteRoom; Module.nbaInviteRoom = ''; Module.nbaJoin(c); }
   }
+  // the game created a room (the host): show its code and offer the invite link
+  var roomCode = '';
+  Module.nbaNetRoom = function (code) {
+    roomCode = code;
+    document.getElementById('room').textContent = code ? 'Room ' + code : '';
+    document.getElementById('b-invite').style.display = code ? '' : 'none';
+  };
+  document.getElementById('b-invite').onclick = function () {
+    var link = Module.nbaInviteLink(roomCode), b = this;
+    var done = function (ok) { b.textContent = ok ? 'Link copied' : 'Copy failed'; setTimeout(function () { b.textContent = 'Invite'; }, 2000); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(function () { done(true); }, function () { prompt('Invite link', link); });
+    else prompt('Invite link', link);
+  };
   function openOverlay() {
     refreshRoms();
     overlay.classList.remove('hidden');
@@ -119,12 +142,28 @@
   ['pointerdown', 'keydown'].forEach(function (t) { window.addEventListener(t, resumeSound, true); });
 
   // keyboard while the panel is open: Enter / Space = Play; no key reaches the game (it listens
-  // on window too, and this capture listener was registered first)
+  // on window too, and this capture listener was registered first). In the room code box,
+  // keys type and Enter joins.
+  var codeBox = document.getElementById('room-code');
+  function joinTyped() {
+    var c = codeBox.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (c.length !== 6) { codeBox.focus(); return; }
+    Module.nbaInviteRoom = c;
+    resumeSound(); play();
+  }
+  document.getElementById('b-join').onclick = joinTyped;
   window.addEventListener('keydown', function (e) {
     if (!overlayOpen()) return;
+    if (e.target === codeBox) { if (e.key === 'Enter') { e.preventDefault(); joinTyped(); } e.stopImmediatePropagation(); return; }
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); resumeSound(); play(); }
     e.stopImmediatePropagation();
   }, true);
+  (function () {   // an invite link (web/pre.js joins the room when the panel closes)
+    var c = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (!c) return;
+    document.getElementById('invited').innerHTML = 'You are invited to room <b>' + c + '</b>: Play joins it.<br>';
+    codeBox.value = c;
+  })();
 
   // pads while the panel is open: A or Start (any button on a pad the browser does not
   // recognise) = Play, on release, so the press does not also reach the game

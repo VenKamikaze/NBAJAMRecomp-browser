@@ -1,8 +1,9 @@
 # Browser build (Emscripten + SDL2)
 
 The application (launcher, pause menu, shaders, every game) built to WebAssembly and played
-in a browser, with up to **4 players on gamepads** through the browser's Gamepad API.
-Online play is left out of this build (see *Not in the browser build* below).
+in a browser, with up to **4 players on gamepads** through the browser's Gamepad API, and
+**online play** in rooms on a [vnet](https://github.com/VenKamikaze/vnet) relay, together with
+desktop players (see *Online play* below).
 
 ## Build
 
@@ -14,6 +15,7 @@ Binaryen warning or report the wrong version) and the SDL2 port it ships (2.32.1
 git clone https://github.com/emscripten-core/emsdk.git && cd emsdk
 ./emsdk install 7.0.5 && ./emsdk activate 7.0.5 && source ./emsdk_env.sh
 cd /path/to/NBAJAMRecomp-browser
+git submodule update --init   # ext/vnet
 make web                      # -> dist/web/index.html, index.js, index.wasm
 python3 -m http.server -d dist/web 8080   # then open http://localhost:8080
 ```
@@ -101,6 +103,67 @@ What this build does about it:
   every time that model connects. The same setup works in the desktop builds for pads missing
   from SDL's database.
 
+## Online play
+
+The netplay protocol is the desktop one (deterministic lockstep, the host is player 1, up to 3
+others, ROM fingerprint check, desync detection). It now travels over **vnet** (`ext/vnet`, a
+git submodule pinned at v0.5.0): in the browser through a **vnet relay** room, over
+WebTransport (unreliable datagrams) where the browser and the relay have it, else WebSocket.
+Desktop players join the same rooms over UDP to the relay, so browser and desktop players mix
+in one game (the wasm build computes bit-identical frames, which lockstep needs).
+
+* **Host**: Online game (launcher, or the net key on a game) > *Host a room*, for the game
+  highlighted in the launcher. The room code is shown (`K7M2QX`), and the page's **Invite**
+  button (top right) copies an invite link (`...?room=K7M2QX`).
+* **Join**: open the invite link and press Play, or type the code in the start panel's *Join
+  room* box, or in the game: Online game > *Join room*. A desktop player uses *Join room* or
+  `--join-room CODE`.
+* Everybody needs the same ROMs for that game. Input delay 4-5 frames suits most internet
+  connections.
+
+### The relay
+
+The page uses, in order: `?relay=` in the URL, `relay` in `config.js` next to `index.html`
+(`web/config.js`, copied by `make web` only if there is none), else the page's own host
+(`wss://<host>/vnet`, or `ws://` on http) — a relay behind the same reverse proxy as the page.
+WebTransport is tried first when the relay URL is `wss://` (same host, port and path over
+https), or at `relayWt` / `?relaywt=`; `certHash` / `?certhash=` pins a development certificate.
+Desktop builds take the relay's UDP address from `nbajam_recomp.ini`, `[red]` `relay=host:port`.
+
+Running one (Go, `ext/vnet/relay`, see its README for Docker, certificates and limits):
+
+```sh
+cd ext/vnet/relay && go build ./cmd/vnet-relay
+./vnet-relay -udp :7777 -http :8080                       # desktop UDP + browser WebSocket
+./vnet-relay -udp :7777 -http :8080 -wt :4433 -dev-cert   # + WebTransport, local trials only
+```
+
+Put the WebSocket port behind the site's TLS proxy at `/vnet` (Caddy: `reverse_proxy /vnet
+127.0.0.1:8080`); WebTransport needs the relay itself to terminate QUIC with a certificate the
+browser trusts (`-wt :443 -wt-cert ... -wt-key ...`) and UDP 443 open.
+
+### Hidden tabs
+
+A hidden tab gets no animation frames and its timers run about once a second, and lockstep
+holds the whole room to the slowest player. So while the page is hidden and an online game is
+under way, the page runs passes of the game from vnet's wake (a datagram arrived: posted
+through a `MessageChannel`, which is not throttled), from a small worker ticker every 20 ms (a
+dedicated worker's timers are not throttled with the page's), and from a 250 ms timer. A
+hidden pass runs the frames that are due, sends at once, and draws and plays nothing; a hidden
+single-player game still pauses. `src/app/web_hidden.cpp` has the details; the design follows
+the vnet browser ports of Yamagi Quake II and Doom Legacy. While the page is visible, a wake
+also reads and answers datagrams at once instead of waiting for the next animation frame.
+
+### URL parameters for online play
+
+| Parameter | Effect |
+|---|---|
+| `?room=CODE` | invite link: join that room when the start panel is closed |
+| `?relay=URL` | the relay's WebSocket URL (`wss://host/vnet`, `ws://...` for local trials) |
+| `?relaywt=URL`, `?certhash=HEX` | WebTransport URL / development certificate hash |
+| `?host=1` | start by hosting a room (for `?game=`, else the first available game) |
+| `?nettrace=N` | log `net: frame N hash ...` every N frames (tests; default 300) |
+
 ## How it works
 
 | Part | Desktop | Browser |
@@ -115,6 +178,21 @@ All browser-only code is under `#ifdef __EMSCRIPTEN__`; the Windows and Linux bu
 unchanged apart from the fixed player slots for pads.
 
 ## Verified
+
+* **Online play** (`tools/nettest`):
+  * `nettest`: the netplay protocol between 2-4 peers on vnet's in-process loopback network: 48 KB
+    of NVRAM delivered intact, every frame's merged input checked on every peer, with latency,
+    jitter, loss up to 20 %, duplication, reordering and burst loss, a client or the host frozen
+    3 s (all catch up and agree), a client frozen past the timeout (everybody ends with a message).
+    `nettest --relay 127.0.0.1:7777`: 4 peers in a real relay room, clean and lossy.
+  * `crossplay.js`, a desktop build (Xvfb) and headless Chromium in one room on a local relay, both
+    ways round (desktop host + browser joining by invite link; browser host `?host=1` + desktop
+    `--join-room`), over WebSocket and over WebTransport: 54.7 fps on both, the state hashes equal
+    at every checkpoint (every 60 frames), no desync. With the browser tab hidden (rAF stopped,
+    page timers at least 1 s) the room stays at 54.6-54.8 fps for 20-30 s. With the wake and the
+    ticker emptied (`MODE=proof`) it collapses (under 12 fps: one pass a second).
+  * Three players (a desktop host, two browser tabs, one hidden): 54.6-54.7 fps, hashes equal.
+  * A hidden single-player game gets no hidden passes (it pauses).
 
 * The emulation core built with Emscripten produces **bit-identical frames** to the native
   build (T.E. Special Edition, frames 600-3000, headless runner `tools/headless/cattest`
@@ -139,6 +217,11 @@ unchanged apart from the fixed player slots for pads.
 
 ## Not verified yet / known limits
 
+* **Online play over the internet**: tested on one machine with a local relay. Real latency,
+  real hidden tabs (Chrome's intensive throttling after 5 minutes is covered by the worker
+  ticker in principle), Firefox and Safari, phones and a deployed relay with real certificates
+  are not.
+
 * **Wolf Unit games (NBA Hangtime, Maximum Hangtime)** were not run: they also emulate the
   ADSP-2105 DCS sound board, so they need more CPU than T-Unit. Measure them on target hardware.
 * Real controllers in real browsers: the browser behaviour above comes from browser bug trackers
@@ -160,8 +243,7 @@ unchanged apart from the fixed player slots for pads.
 
 ## Not in the browser build
 
-* **Online play**: the UDP lockstep code cannot run in a browser (no raw UDP). Hidden from the
-  launcher; a WebRTC / WebSocket transport (e.g. vnet) could replace it later.
+* **Online play by IP**: a browser has no UDP sockets, so it plays in relay rooms only.
 * **Recompiled modules** (`recomp/*.so|.dll`): the interpreter runs everything. The generated
   C++ could in principle be built to a wasm side module and loaded with `dlopen`, but it comes
   from the user's ROMs and the interpreter is already fast enough for T-Unit.

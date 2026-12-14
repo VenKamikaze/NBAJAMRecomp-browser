@@ -18,6 +18,8 @@ jobs:
       SDL_VER: 2.30.9
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true      # ext/vnet
       - name: Dependencies
         run: |
           sudo apt-get update
@@ -67,6 +69,8 @@ jobs:
       SDL_VER: 2.30.9
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true      # ext/vnet
       - name: Dependencies
         run: |
           sudo apt-get update

@@ -6,7 +6,10 @@
 #include <chrono>
 #include <cstring>
 
-#ifdef _WIN32
+#include "vnet.h"
+
+#ifdef __EMSCRIPTEN__
+#elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -28,6 +31,7 @@ static constexpr u8 MAGIC = 0x4a;
 static constexpr u16 VERSION = 1;
 static constexpr u32 TIMEOUT_MS = 10000;
 static constexpr int CHUNK = 1024;
+static constexpr int CHUNKS_PER_TICK = 6;
 
 u32 net_now_ms()
 {
@@ -51,7 +55,7 @@ void net_unpack_input(u16 v, cabinet_inputs::player &p)
 }
 
 // ---------------------------------------------------------------------------
-// sockets
+// addresses
 // ---------------------------------------------------------------------------
 std::string net_addr_str(const net_addr &a)
 {
@@ -60,86 +64,163 @@ std::string net_addr_str(const net_addr &a)
 	return b;
 }
 
-bool udp_socket::open(u16 port, std::string &err)
+// ---------------------------------------------------------------------------
+// net_socket: one vnet context with one socket
+// ---------------------------------------------------------------------------
+static net_addr from_vnet(const vnet_addr &a)
 {
-	sock_init();
-	close();
-#ifdef _WIN32
-	SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (s == INVALID_SOCKET) { err = tr("no se pudo crear el socket", "could not create the socket"); return false; }
-	u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
-	m_fd = (long long)s;
-#else
-	int s = socket(AF_INET, SOCK_DGRAM, 0);
-	if (s < 0) { err = tr("no se pudo crear el socket", "could not create the socket"); return false; }
-	fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
-	m_fd = s;
-#endif
-	int one = 1;
-	setsockopt(decltype(socket(0, 0, 0))(m_fd), SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
-	sockaddr_in a{};
-	a.sin_family = AF_INET;
-	a.sin_addr.s_addr = htonl(INADDR_ANY);
-	a.sin_port = htons(port);
-	if (bind(decltype(socket(0, 0, 0))(m_fd), (sockaddr *)&a, sizeof(a)) != 0)
+	net_addr r;
+	if (a.family == VNET_AF_IPV4) r.ip = u32(a.bytes[0]) << 24 | u32(a.bytes[1]) << 16 | u32(a.bytes[2]) << 8 | a.bytes[3];
+	r.port = a.port;
+	return r;
+}
+
+static vnet_addr to_vnet(const net_addr &a)
+{
+	vnet_addr r{};
+	r.family = VNET_AF_IPV4;
+	r.bytes[0] = u8(a.ip >> 24); r.bytes[1] = u8(a.ip >> 16); r.bytes[2] = u8(a.ip >> 8); r.bytes[3] = u8(a.ip);
+	r.port = a.port;
+	return r;
+}
+
+std::string net_error_text(int e)
+{
+	switch (e)
 	{
-		err = tr("no se pudo abrir el puerto UDP ", "could not open UDP port ") + std::to_string(port) + tr(" (en uso?)", " (in use?)");
+		case VNET_ENOROOM: return tr("no hay ninguna sala con ese codigo", "there is no room with that code");
+		case VNET_EROOMFULL: return tr("la sala esta llena", "the room is full");
+		case VNET_ETIMEDOUT: return tr("el relay no contesta (direccion correcta? esta en marcha?)", "the relay does not answer (right address? is it running?)");
+		case VNET_ECONNREFUSED: return tr("no se puede llegar al relay (direccion correcta? esta en marcha?)", "the relay cannot be reached (right address? is it running?)");
+		case VNET_ECLOSED: return tr("el relay ha cerrado la conexion", "the relay closed the connection");
+		case VNET_ELIMIT: return tr("el relay esta lleno (limite del servidor)", "the relay is full (a server limit)");
+		case VNET_EPROTO: return tr("version del relay incompatible", "incompatible relay version");
+		case VNET_EMSGSIZE: return tr("la conexion con el relay no admite paquetes de 1100 bytes", "the connection to the relay cannot carry 1100-byte packets");
+		case VNET_EADDRINUSE: return tr("el puerto UDP esta en uso", "the UDP port is in use");
+		case VNET_ENOTSUP: return tr("no disponible en esta version", "not available in this build");
+		default: return vnet_strerror(e);
+	}
+}
+
+bool net_socket::open(const net_endpoint &c, std::string &err)
+{
+	close();
+	vnet_config cfg;
+	vnet_config_init(&cfg);
+	std::string relay = c.relay, relay_udp = c.relay_udp;
+	switch (c.kind)
+	{
+		case net_endpoint::use_direct:
+			cfg.backend = VNET_BACKEND_UDP;
+			cfg.family = VNET_FAMILY_IPV4;
+			break;
+		case net_endpoint::use_loopback:
+			cfg.backend = VNET_BACKEND_LOOPBACK;
+			cfg.loopback_network = (vnet_loopback_network *)c.loopback_net;
+			cfg.loopback_host = c.loopback_host.empty() ? nullptr : c.loopback_host.c_str();
+			cfg.ignore_env = 1;
+			break;
+		case net_endpoint::use_relay:
+			cfg.backend = VNET_BACKEND_RELAY_AUTO;
+			if (relay.empty() && relay_udp.empty()) { err = tr("no hay relay configurado", "no relay is configured"); return false; }
+#ifndef __EMSCRIPTEN__
+			// a host name would be resolved inside vnet_create (it can block): do it here, once
+			{
+				std::string hp = !relay_udp.empty() ? relay_udp : relay;
+				if (hp.find("://") != std::string::npos) { err = tr("falta la direccion UDP del relay (relay_udp=host:puerto)", "the relay's UDP address is missing (relay_udp=host:port)"); return false; }
+				vnet_addr ra;
+				int r = vnet_resolve_host(hp.c_str(), VNET_FAMILY_ANY, &ra);
+				if (r < 0) { err = tr("no se encuentra el relay '", "relay not found: '") + hp + "'"; return false; }
+				char b[80];
+				vnet_addr_to_string(&ra, b, sizeof(b));
+				relay_udp = b;
+			}
+#endif
+			cfg.relay = relay.empty() ? nullptr : relay.c_str();
+			cfg.relay_udp = relay_udp.empty() ? nullptr : relay_udp.c_str();
+			cfg.relay_wt = c.relay_wt.empty() ? nullptr : c.relay_wt.c_str();
+			cfg.relay_cert_sha256 = c.relay_cert.empty() ? nullptr : c.relay_cert.c_str();
+			cfg.room = c.room.empty() ? nullptr : c.room.c_str();
+			cfg.wake = c.wake;
+			cfg.wake_user = c.wake_user;
+			break;
+	}
+	if (!c.impair.empty() && vnet_impair_parse(c.impair.c_str(), &cfg.impair) < 0) { err = "bad impair spec: " + c.impair; return false; }
+	int e = 0;
+	m_v = vnet_create(&cfg, &e);
+	if (!m_v) { err = net_error_text(e); return false; }
+	m_s = vnet_open(m_v, c.port);
+	if (m_s < 0)
+	{
+		err = m_s == VNET_EADDRINUSE ? tr("no se pudo abrir el puerto UDP ", "could not open UDP port ") + std::to_string(c.port) + tr(" (en uso?)", " (in use?)") : net_error_text(m_s);
 		close();
 		return false;
 	}
+	m_relay = c.kind == net_endpoint::use_relay;
 	return true;
 }
 
-void udp_socket::close()
+void net_socket::close()
 {
-	if (m_fd >= 0) sock_close(m_fd);
-	m_fd = -1;
+	if (m_v) vnet_destroy(m_v);
+	m_v = nullptr;
+	m_s = -1;
+	m_relay = false;
 }
 
-void udp_socket::send(const net_addr &to, const void *data, size_t len)
+void net_socket::poll()
 {
-	if (m_fd < 0) return;
-	if (loss > 0)
+	if (m_v) vnet_poll(m_v);
+}
+
+int net_socket::state(net_socket_status *out) const
+{
+	if (!m_v) return VNET_STATUS_FAILED;
+	vnet_status_info st;
+	int r = vnet_status(m_v, &st);
+	if (out)
 	{
-		m_lossrng = m_lossrng * 1103515245u + 12345u;
-		if (double((m_lossrng >> 8) & 0xffff) / 65536.0 < loss) return;
+		out->state = st.state;
+		out->error = st.error;
+		out->transport = st.transport ? st.transport : "";
+		out->room = st.room;
+		out->rtt_ms = st.relay_rtt_ms;
+		out->self = from_vnet(st.self);
 	}
-	sockaddr_in a{};
-	a.sin_family = AF_INET;
-	a.sin_addr.s_addr = htonl(to.ip);
-	a.sin_port = htons(to.port);
-	sendto(decltype(socket(0, 0, 0))(m_fd), (const char *)data, int(len), 0, (sockaddr *)&a, sizeof(a));
+	return r;
 }
 
-int udp_socket::recv(net_addr &from, void *data, size_t cap)
+void net_socket::send(const net_addr &to, const void *data, size_t len)
 {
-	if (m_fd < 0) return -1;
-	sockaddr_in a{};
-	socklen_t al = sizeof(a);
-	int n = int(recvfrom(decltype(socket(0, 0, 0))(m_fd), (char *)data, int(cap), 0, (sockaddr *)&a, &al));
+	if (!m_v) return;
+	vnet_addr a = to_vnet(to);
+	vnet_sendto(m_v, m_s, data, len, &a);
+}
+
+int net_socket::recv(net_addr &from, void *data, size_t cap)
+{
+	if (!m_v) return -1;
+	vnet_addr a;
+	int n = vnet_recvfrom(m_v, m_s, data, cap, &a);
 	if (n < 0) return -1;
-	from.ip = ntohl(a.sin_addr.s_addr);
-	from.port = ntohs(a.sin_port);
+	from = from_vnet(a);
 	return n;
 }
 
-bool udp_socket::resolve(const std::string &host, u16 port, net_addr &out, std::string &err)
+bool net_socket::resolve(const std::string &host, u16 port, net_addr &out, std::string &err)
 {
-	sock_init();
-	addrinfo hints{}, *res = nullptr;
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_DGRAM;
-	if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res)
+	vnet_addr a;
+	std::string hp = host.find(':') != std::string::npos && host.find(']') == std::string::npos && std::count(host.begin(), host.end(), ':') == 1 ? host : host + ":" + std::to_string(port);
+	if (vnet_resolve_host(hp.c_str(), VNET_FAMILY_IPV4, &a) < 0 || a.family != VNET_AF_IPV4)
 	{
 		err = tr("no se encuentra la direccion '", "address not found: '") + host + "'";
 		return false;
 	}
-	out.ip = ntohl(((sockaddr_in *)res->ai_addr)->sin_addr.s_addr);
-	out.port = port;
-	freeaddrinfo(res);
+	out = from_vnet(a);
 	return true;
 }
 
+#ifndef __EMSCRIPTEN__
 std::vector<std::string> net_local_ipv4()
 {
 	sock_init();
@@ -177,6 +258,9 @@ std::vector<std::string> net_local_ipv4()
 	}
 	return out;
 }
+#else
+std::vector<std::string> net_local_ipv4() { return {}; }
+#endif
 
 // ---------------------------------------------------------------------------
 // packet helpers
@@ -211,11 +295,13 @@ struct rbuf
 netplay::netplay() {}
 netplay::~netplay() { stop(); }
 
-bool netplay::host(u16 port, std::string &err)
+bool netplay::host(const net_endpoint &e, std::string &err)
 {
 	stop();
 	reset_state();
-	if (!m_sock.open(port, err)) return false;
+	net_endpoint c = e;
+	if (c.kind != net_endpoint::use_direct) { c.port = ROOM_PORT; c.room.clear(); }
+	if (!m_sock.open(c, err)) return false;
 	m_mode = mode::host;
 	m_phase = phase::lobby;
 	m_slot = 0;
@@ -223,13 +309,25 @@ bool netplay::host(u16 port, std::string &err)
 	return true;
 }
 
-bool netplay::join(const std::string &host, u16 port, std::string &err)
+bool netplay::join(const net_endpoint &e, const std::string &host, std::string &err)
 {
 	stop();
 	net_addr a;
-	if (!udp_socket::resolve(host, port, a, err)) return false;
+	net_endpoint c = e;
+	if (c.kind == net_endpoint::use_direct)
+	{
+		if (!net_socket::resolve(host, e.port, a, err)) return false;
+	}
+	else if (c.kind == net_endpoint::use_relay)
+	{
+		if (c.room.size() != 6) { err = tr("el codigo de sala tiene 6 letras", "a room code has 6 letters"); return false; }
+		a.ip = 0x0a000001;               // the room's creator, always 10.0.0.1
+		a.port = ROOM_PORT;
+	}
+	else if (!net_socket::resolve(host, ROOM_PORT, a, err)) return false;   // loopback: "127.1.0.1"
+	c.port = 0;
 	reset_state();
-	if (!m_sock.open(0, err)) return false;
+	if (!m_sock.open(c, err)) return false;
 	m_mode = mode::client;
 	m_phase = phase::lobby;
 	peer h;
@@ -267,7 +365,7 @@ void netplay::reset_state()
 	m_client_ready_sent = m_client_ok = false; m_client_why.clear();
 	m_delay = 4; m_frame = 0;
 	for (auto &m : m_in) m.clear();
-	m_merged.clear(); m_merged_upto = 0; m_stall_since = 0; m_hash.clear();
+	m_merged.clear(); m_merged_upto = 0; m_stall_since = m_stall_poll = m_stall_total = 0; m_hash.clear();
 	m_desync = false;
 }
 
@@ -276,11 +374,39 @@ void netplay::send_raw(const net_addr &to, const std::vector<u8> &b)
 	m_sock.send(to, b.data(), b.size());
 }
 
+bool netplay::connecting() const
+{
+	return m_mode != mode::off && m_sock.state() == 1;
+}
+
+std::string netplay::room_code() const
+{
+	net_socket_status st;
+	if (m_mode == mode::off || !m_sock.is_relay() || m_sock.state(&st) != 2) return {};
+	return st.room;
+}
+
+std::string netplay::transport() const
+{
+	net_socket_status st;
+	if (!m_sock.is_open()) return {};
+	m_sock.state(&st);
+	return st.transport;
+}
+
+int netplay::relay_rtt_ms() const
+{
+	net_socket_status st;
+	if (!m_sock.is_open() || !m_sock.is_relay()) return -1;
+	m_sock.state(&st);
+	return st.rtt_ms;
+}
+
 std::vector<std::string> netplay::peer_list() const
 {
 	std::vector<std::string> v;
 	for (auto &p : m_peers)
-		v.push_back("J" + std::to_string(p.slot + 1) + "  " + net_addr_str(p.addr) + "  " + std::to_string(p.ping) + " ms" + (p.ready ? tr("  listo", "  ready") : ""));
+		v.push_back(tr("J", "P") + std::to_string(p.slot + 1) + "  " + net_addr_str(p.addr) + "  " + std::to_string(p.ping) + " ms" + (p.ready ? tr("  listo", "  ready") : ""));
 	return v;
 }
 
@@ -380,16 +506,47 @@ void netplay::frame_done(u32 hash)
 void netplay::poll()
 {
 	if (m_mode == mode::off) return;
+	m_sock.poll();
+	u32 now = net_now_ms();
+	net_socket_status st;
+	int state = m_sock.state(&st);
+	if (state == 3)
+	{
+		std::string why = net_error_text(st.error);
+		m_mode = mode::off;          // nothing can be sent any more: no BYE
+		m_sock.close();
+		m_phase = phase::ended;
+		m_error = why;
+		return;
+	}
+	if (state == 1)
+	{
+		// entering the room: nobody can be heard yet, so nobody times out
+		for (auto &p : m_peers) p.last_seen = now;
+		return;
+	}
 	u8 buf[2048];
 	net_addr from;
 	int n;
 	while ((n = m_sock.recv(from, buf, sizeof(buf))) >= 0)
 		if (n >= 10 && buf[1] == MAGIC) handle(from, buf, n);
 	if (m_mode == mode::off) return;
-	u32 now = net_now_ms();
-	if (m_phase == phase::running && !m_merged.count(m_frame)) { if (!m_stall_since) m_stall_since = now; }
+	now = net_now_ms();            // after handle(), which stamps last_seen with the clock
+	if (m_phase == phase::running && !m_merged.count(m_frame))
+	{
+		if (!m_stall_since) m_stall_since = now;
+		else m_stall_total += now - m_stall_poll;
+		m_stall_poll = now;
+	}
 	else m_stall_since = 0;
 	if (m_mode == mode::host) tick_host(now); else tick_client(now);
+}
+
+void netplay::flush()
+{
+	if (m_mode == mode::off) return;
+	m_last_tick = 0;
+	poll();
 }
 
 void netplay::handle(const net_addr &from, const u8 *p, int n)
@@ -593,10 +750,16 @@ void netplay::tick_host(u32 now)
 				send_raw(p.addr, w.b);
 			}
 			else
-				for (int c = 0; c < m_nchunks; c++)
+				// at most CHUNKS_PER_TICK missing chunks per client every 100 ms, in turn: a relay limits
+				// each member's packets and bytes a second (48 KB of Wolf Unit NVRAM to 3 clients at once
+				// would be 1.4 MB/s)
+				for (int k = 0, sent = 0; k < m_nchunks && sent < CHUNKS_PER_TICK; k++)
 				{
+					int c = (p.chunk_next + k) % m_nchunks;
 					bool have = c < 32 ? (p.chunk_mask_lo >> c & 1) : (p.chunk_mask_hi >> (c - 32) & 1);
 					if (have) continue;
+					sent++;
+					p.chunk_next = (c + 1) % m_nchunks;
 					wbuf w; hdr(w, 'c');
 					size_t off = size_t(c) * CHUNK, len = std::min<size_t>(CHUNK, m_nv.size() - off);
 					w.u16_(u16(c)); w.u16_(u16(len)); w.bytes(&m_nv[off], len);
@@ -627,7 +790,9 @@ void netplay::tick_client(u32 now)
 	peer &h = m_peers[0];
 	if (now - h.last_seen > TIMEOUT_MS)
 	{
-		stop(m_slot < 0 ? tr("no hay respuesta del anfitrion (IP, puerto o cortafuegos?)", "no answer from the host (IP, port or firewall?)") : tr("se ha perdido la conexion con el anfitrion", "lost the connection with the host"));
+		if (m_slot >= 0) stop(tr("se ha perdido la conexion con el anfitrion", "lost the connection with the host"));
+		else if (m_sock.is_relay()) stop(tr("el anfitrion de la sala no contesta", "the room's host does not answer"));
+		else stop(tr("no hay respuesta del anfitrion (IP, puerto o cortafuegos?)", "no answer from the host (IP, port or firewall?)"));
 		return;
 	}
 	bool fast = now - m_last_tick >= 8;

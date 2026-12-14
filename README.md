@@ -51,8 +51,9 @@ for the per-game list. Games built from source with `tools/build_roms.sh` (below
   link maps, checked in the emulator)
 * OpenGL 2.1 / GLES 2 shaders: sharp, smooth, scanlines, CRT, curved CRT; integer
   (pixel perfect) scaling; 4:3, 16:9, 16:10 or fill
-* Online play for up to 4 players: lockstep over UDP, with ROM fingerprint and
-  desync detection
+* Online play for up to 4 players: lockstep with ROM fingerprint and desync detection, over
+  [vnet](https://github.com/VenKamikaze/vnet): rooms on a vnet relay (a 6-letter code, no ports
+  to open; desktop and browser players together) or direct UDP by IP
 * Per-game NVRAM, screenshots (F12), extra ROM folder, `--game <id>` launch option (Steam)
 
 ## Static recompilation (from your ROMs)
@@ -107,6 +108,8 @@ ROMs: do not share or upload them.**
 
 ## Building the application
 
+vnet is a git submodule: `git submodule update --init` first (or clone with `--recursive`).
+
 Windows build (cross-compiled from Linux with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)
 and SDL2 2.30 for mingw):
 
@@ -125,7 +128,8 @@ MinGW-w64, the recompiler for both, a static emu2, and publishes the packages.
 `make web` (with [emsdk](https://emscripten.org) 7.0.5 active) builds the application with
 Emscripten and SDL2 into `dist/web/`: the launcher, menus, shaders and games in a browser, with
 up to 4 players on gamepads (Gamepad API) and ROM ZIPs uploaded once and kept in IndexedDB.
-Online play and recompiled modules are not part of this build. See [web/README.md](web/README.md).
+Online play works in relay rooms (WebTransport or WebSocket), with desktop players in the same
+room; recompiled modules are not part of this build. See [web/README.md](web/README.md).
 
 ## Building the games from source
 

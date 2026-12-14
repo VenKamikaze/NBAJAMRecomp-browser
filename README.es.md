@@ -53,8 +53,9 @@ a `data/<juego>/` y se usan si no se encuentran las ROMs.
   mapas de enlace del codigo fuente y comprobadas en el emulador)
 * Shaders OpenGL 2.1 / GLES 2: nitido, suavizado, scanlines, CRT, CRT curvo; escalado
   entero (pixel perfect); 4:3, 16:9, 16:10 o llenar
-* Juego en red hasta 4 jugadores: lockstep por UDP, con huella de ROMs y deteccion de
-  desincronizacion
+* Juego en red hasta 4 jugadores: lockstep con huella de ROMs y deteccion de desincronizacion,
+  sobre [vnet](https://github.com/VenKamikaze/vnet): salas en un relay vnet (un codigo de 6
+  letras, sin abrir puertos; jugadores de escritorio y de navegador juntos) o UDP directo por IP
 * NVRAM por juego, capturas (F12), carpeta de ROMs extra, opcion `--game <id>` (Steam)
 
 ## Recompilacion estatica (desde tus ROMs)
@@ -90,6 +91,8 @@ ROMs con derechos de autor: no los compartas ni los subas.**
 
 ## Compilar la aplicacion
 
+vnet es un submodulo de git: antes, `git submodule update --init` (o clona con `--recursive`).
+
 Windows (compilacion cruzada desde Linux con
 [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) y SDL2 2.30 para mingw):
 
@@ -109,8 +112,9 @@ los paquetes.
 `make web` (con [emsdk](https://emscripten.org) 7.0.5 activo) compila la aplicacion con
 Emscripten y SDL2 en `dist/web/`: lanzador, menus, shaders y juegos en el navegador, hasta 4
 jugadores con mando (Gamepad API) y los ZIP de ROMs se suben una vez y se guardan en IndexedDB.
-El juego en red y los modulos recompilados no forman parte de esta version. Detalles (en
-ingles): [web/README.md](web/README.md).
+El juego en red funciona en salas del relay (WebTransport o WebSocket), con jugadores de
+escritorio en la misma sala; los modulos recompilados no forman parte de esta version. Detalles
+(en ingles): [web/README.md](web/README.md).
 
 ## Compilar los juegos desde la fuente
 
