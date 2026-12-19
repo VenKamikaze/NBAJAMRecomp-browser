@@ -171,6 +171,7 @@ also reads and answers datagrams at once instead of waiting for the next animati
 | `?nettrace=N` | log `net: frame N hash ...` every N frames (tests; default 300) |
 | `?perf=1` | every 2 s, the emulated fps, the time of an emulated frame and its parts (CPUs, blitter, scanlines, sound, copy; timed on one frame in eight, less the clock's own cost), the idle loops skipped, the display frame's parts, the time outside the page and the sound queue, over the picture and on the console |
 | `?idleskip=0` | run the CPUs' idle loops in full instead of skipping them (the same game, slower; for comparison) |
+| `?uilines=N` | draw the menus at most N lines high (software, every frame; default 900, 540 with `?tv=1`) |
 | `?audio=sdl` | sound through SDL (a ScriptProcessorNode on the page's main thread) instead of the AudioWorklet |
 
 ## Android TV
@@ -230,9 +231,17 @@ unchanged apart from the pad-to-player assignment, which both builds share.
   polling a counter that a display interrupt bumps; a 6809 waiting for YM2151 timer FIRQs) the
   frame takes 63 % less time in WebAssembly (1.37 to 0.51 ms) with the same RAM, picture, audio
   and sound-board state; 92 % of the main CPU's and 72 % of the sound CPU's cycles are skipped.
+  Several loop heads are tracked (a loop around a loop); reads the board marks as pure (no side
+  effect, a value that moves only with this CPU's writes or between slices: T-Unit VRAM, graphics
+  ROM, NVRAM, inputs, palette, DMA registers, the TMS34010's I/O registers but HCOUNT, REFCNT and
+  INTPEND; the YM2151's status) and writes that leave memory unchanged do not disturb a loop. A
+  benchmark with a nested wait loop polling those (and the 6809 polling the YM2151) gives the same
+  RAM, picture, audio and sound-board state with the skip on and off, natively and in
+  WebAssembly, and with `-DNBA_VERIFY_DIRECT`; 1.67 to 1.07 ms per frame in WebAssembly.
 * Sound: an AudioWorklet (`web/pre.js`) plays each frame's samples from its own queue on the
   browser's audio thread (starts at 50 ms, up to 150 ms if it keeps running dry right after
-  starting, oldest dropped beyond 100 ms over that); without AudioWorklet, or with `?audio=sdl`,
+  starting, oldest dropped beyond 100 ms over that; plays up to 7 % slower below its target and
+  2 % faster above, so a game slightly under full speed does not break up); without AudioWorklet, or with `?audio=sdl`,
   SDL's output. Checked headless: chosen by default, SDL with `?audio=sdl`, plays, runs dry and
   grows, stays bounded and clears.
 * Headless Chromium with two mocked **non-standard** pads (a generic USB pad as Chrome reports

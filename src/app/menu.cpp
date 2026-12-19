@@ -1090,8 +1090,8 @@ void app::ui_draw(ui_canvas &c)
 	if (m_gl.ok()) SDL_GL_GetDrawableSize(m_win, &ww, &wh);
 	else if (m_ren) SDL_GetRendererOutputSize(m_ren, &ww, &wh);
 	ww = std::max(ww, 320); wh = std::max(wh, 240);
-	// at most 900 lines: drawn in software every frame
-	int h = std::min(wh, 900), w = int(int64_t(ww) * h / wh);
+	// at most m_ui_lines (900; 540 on a TV): drawn in software every frame
+	int h = std::min(wh, m_ui_lines), w = int(int64_t(ww) * h / wh);
 	c.begin(w, h);
 	if (m_screen == screen::game && !m_menu_open) draw_game_overlay(c, m_net, m_net_game);
 	else if (m_screen == screen::about) draw_about(c);

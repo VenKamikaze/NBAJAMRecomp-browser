@@ -79,6 +79,7 @@ tunit_machine::tunit_machine(tunit_roms roms, tunit_protection prot)
 	static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the program ROM is kept as little-endian words");
 	m_maincpu.set_direct_rom(0xff800000, reinterpret_cast<const u16 *>(m_roms.program.data()), u32(m_roms.program.size() / 2));
 	m_maincpu.set_direct_ram(0x01000000, m_ram.data(), u32(m_ram.size()));
+	m_maincpu.set_pure_access(&tunit_machine::pure_access, this);
 	m_maincpu.set_halt_on_reset(false);
 	m_maincpu.set_pixel_clock(PIXEL_CLOCK);
 	m_maincpu.set_pixels_per_clock(2);
@@ -265,6 +266,19 @@ void tunit_machine::write(offs_t addr, u64 data, u64 mem_mask) { write16(addr, u
 
 #define IN_RANGE(a, s, e) ((a) >= (s) && (a) <= (e))
 #define WOFF(a, s) (((a) - (s)) >> 4)
+
+// Bus accesses that cannot change what an idle loop of the main CPU sees (tms34010_device::
+// idle_skip): reads with no side effect whose value moves only with this CPU's writes or between
+// time slices (timers fire between slices: the DMA's busy bit, the inputs between frames), and
+// writes that do nothing. VRAM changes only through this CPU (its writes, the blitter its writes
+// start). Not: the protection chip (reads step it), the sound board's status (counts down).
+bool tunit_machine::pure_access(void *, offs_t a, bool write)
+{
+	if (write) return IN_RANGE(a, 0x01d81060, 0x01d8107f) || IN_RANGE(a, 0x01480000, 0x014fffff);   // watchdog, CMOS enable
+	return a < 0x00400000 || IN_RANGE(a, 0x02000000, 0x07ffffff) || IN_RANGE(a, 0x01400000, 0x0141ffff) ||
+	       IN_RANGE(a, 0x01600000, 0x0160003f) || IN_RANGE(a, 0x01800000, 0x0187ffff) || IN_RANGE(a, 0x01a80000, 0x01a800ff) ||
+	       IN_RANGE(a, 0x01d01020, 0x01d0103f);
+}
 
 u16 tunit_machine::read16(offs_t a, u16 mask)
 {

@@ -223,6 +223,7 @@ uint16_t tms340x0_device::memory_r(offs_t offset)
 void tms340x0_device::shiftreg_w(offs_t offset, uint16_t data)
 {
 	//logerror("shiftreg_w %08x %04x\n", offset << 3, data);
+	idle_touch(offset, idle_diag::other);
 	if (!m_from_shiftreg_cb.isnull())
 		m_from_shiftreg_cb(offset, &m_shiftreg[0]);
 	else
@@ -231,6 +232,7 @@ void tms340x0_device::shiftreg_w(offs_t offset, uint16_t data)
 
 uint16_t tms340x0_device::shiftreg_r(offs_t offset)
 {
+	idle_touch(offset, idle_diag::other);
 	if (!m_to_shiftreg_cb.isnull())
 		m_to_shiftreg_cb(offset, &m_shiftreg[0]);
 	else

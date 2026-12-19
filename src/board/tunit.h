@@ -48,6 +48,14 @@ public:
 	u32 state_hash() const override { return fnv1a(m_ram.data(), m_ram.size() * 2); }
 	u32 sound_state_hash() const { return fnv1a(m_sound.ram(), 0x2000); }   // tests
 	mc6809e_device &sound_cpu() { return m_sound.cpu(); }
+	std::string idle_loops(u64 mc, u64 sc) override
+	{
+		auto &m = m_maincpu.idle_stats, &s = m_sound.cpu().idle_stats;
+		m.total = mc; s.total = sc;
+		std::string r = "main cpu loops: " + m.top(3, 8) + " | sound cpu loops: " + s.top(3, 4);
+		m.clear(); s.clear();
+		return r;
+	}
 	void idle_cycles(u64 &ms, u64 &mt, u64 &ss, u64 &st) override
 	{
 		ms = m_maincpu.idle_skipped; mt = m_maincpu.total_cycles();
@@ -69,6 +77,7 @@ public:
 	bool cheat_write(u32 a, u16 data, u16 mask) override;
 
 private:
+	static bool pure_access(void *, offs_t a, bool write);   // idle loops (see tunit.cpp)
 	// mem_bus for the TMS34010 (bit addresses)
 	u64 read(offs_t addr, u64 mem_mask) override;
 	void write(offs_t addr, u64 data, u64 mem_mask) override;

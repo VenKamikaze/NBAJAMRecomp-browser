@@ -882,45 +882,58 @@ void tms34010_device::execute_run()
 }
 
 // Called after a backward jump (to m_pc). The loop from the previous visit of m_pc to this one
-// is idle when it was clean (no write, no access outside direct memory: m_idle_dirty) and it came
-// back to the registers and status saved at that visit. Then nothing can make the next iteration
-// differ - within the slice no other device runs, and the memory it read is only written by this
-// CPU - so n more iterations would also come back here, k cycles each: charge them. n leaves at
-// least one cycle, so the slice still ends inside the last, partial iteration, which runs
-// normally, at the same instruction and cycle as without the skip.
+// is idle when it was clean (no access that can change what it sees: m_idle_events did not move)
+// and it came back to the registers and status saved at that visit. Then nothing can make the
+// next iteration differ - within the slice no other device runs, and the memory it read is only
+// written by this CPU - so n more iterations would also come back here, k cycles each: charge
+// them. n leaves at least one cycle, so the slice still ends inside the last, partial iteration,
+// which runs normally, at the same instruction and cycle as without the skip.
+// Each loop head (a few, by PC) keeps its own snapshot, so a loop around a loop is seen too.
 // Registers are saved on the second clean visit of a PC (the first only notes the PC), then on
 // every 8th one while they keep changing (a counting loop), to keep the cost low.
 void tms34010_device::idle_check(int start)
 {
 	uint64_t now = m_idle_clock + uint64_t(start - m_icount);
-	bool same = m_pc == m_idle_pc;
-	if (same && !m_idle_dirty && m_idle_saved && m_st == m_idle_st && !memcmp(m_idle_regs, m_regs, sizeof m_idle_regs))
+	idle_entry &e = m_idle_tab[(m_pc >> 4) & 7];
+	if (e.pc != m_pc)
 	{
-		int64_t k = int64_t(now - m_idle_mark);
+		e.pc = m_pc;
+		e.fail = 0;
+		e.saved = false;
+		e.mark = now;
+		e.events = m_idle_events;
+		return;
+	}
+	bool clean = e.events == m_idle_events;
+	int64_t k = int64_t(now - e.mark);
+	uint64_t skipped = 0;
+	bool changed = false;
+	if (clean && e.saved && m_st == e.st && !memcmp(e.regs, m_regs, sizeof e.regs))
+	{
 		if (k > 0 && m_icount > k)
 		{
 			int64_t n = (m_icount - 1) / k;
 			m_icount -= int(n * k);
-			idle_skipped += uint64_t(n * k);
-			now += uint64_t(n * k);
+			skipped = uint64_t(n * k);
+			idle_skipped += skipped;
+			now += skipped;
 		}
 	}
-	else if (!same)
+	else if (clean && (e.fail++ < 2 || (e.fail & 7) == 0))
 	{
-		m_idle_pc = m_pc;
-		m_idle_fail = 0;
-		m_idle_saved = false;
-	}
-	else if (!m_idle_dirty && (m_idle_fail++ < 2 || (m_idle_fail & 7) == 0))
-	{
-		memcpy(m_idle_regs, m_regs, sizeof m_idle_regs);
-		m_idle_st = m_st;
-		m_idle_saved = true;
+		memcpy(e.regs, m_regs, sizeof e.regs);
+		e.st = m_st;
+		e.saved = true;
+		changed = true;
 	}
 	else
-		m_idle_saved = false;
-	m_idle_mark = now;
-	m_idle_dirty = false;
+	{
+		e.saved = false;
+		changed = clean;
+	}
+	if (idle_diag::on) idle_stats.note(m_pc, uint64_t(k), !clean, changed && e.fail > 1, m_idle_addr, m_idle_kind, skipped);
+	e.mark = now;
+	e.events = m_idle_events;
 }
 
 void tms34010_device::rc_exec(void *cpu, uint16_t op)

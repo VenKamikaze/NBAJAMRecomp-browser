@@ -167,6 +167,7 @@ private:
 	gl_presenter m_gl;
 	int m_texw = 0, m_texh = 0, m_uiw = 0, m_uih = 0;
 	SDL_AudioDeviceID m_audio = 0;
+	int m_ui_lines = 900;     // the menu layer's height at most (drawn in software; NBA_UI_LINES)
 	bool m_worklet = false;   // browser: sound goes to the page's AudioWorklet (web/pre.js), not SDL
 	void audio_clear();       // drop the sound that is queued
 	void audio_push(const std::vector<float> &s);

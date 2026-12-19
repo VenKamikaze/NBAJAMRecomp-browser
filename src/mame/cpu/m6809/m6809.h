@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include "idle_diag.h"
+
 
 //**************************************************************************
 //  TYPE DEFINITIONS
@@ -32,10 +34,15 @@ public:
 	// direct access to one 256-byte page (see memory_interface::rpage); after start()
 	void set_direct_page(int page, const uint8_t *r, uint8_t *w) { m_mintf->rpage[page & 0xff] = r; m_mintf->wpage[page & 0xff] = w; }
 
-	// Idle loops: as tms34010_device::idle_skip (a loop iteration that wrote nothing, read only
-	// direct pages and came back to the same registers is charged instead of run)
+	// Idle loops: as tms34010_device::idle_skip (a loop iteration that changed no memory, read
+	// only direct and pure pages and came back to the same registers is charged instead of run;
+	// a few loop heads, each with its own snapshot)
 	static inline bool idle_skip = true;
 	uint64_t idle_skipped = 0;            // cycles charged without running (perf readout)
+	idle_diag::table idle_stats;          // the loops seen, while idle_diag::on (perf readout)
+	// a page whose bus reads (writes) have no side effect and cannot change what a loop sees: the
+	// value moves only with this CPU's writes or between time slices (writes: do nothing)
+	void set_pure_page(int page, bool read, bool write) { m_mintf->pure_read[page & 0xff] = read; m_mintf->pure_write[page & 0xff] = write; }
 	auto sync_acknowledge_write() { return m_syncack_write_func.bind(); }
 
 protected:
@@ -50,7 +57,13 @@ protected:
 		// bus does nothing else on an access); null: through the bus
 		const uint8_t *rpage[256] = {};
 		uint8_t *wpage[256] = {};
-		bool dirty = true;    // a write or a bus access since the last loop check (idle loops)
+		// idle loops: accesses that can change what a loop sees (a write that changes memory, a
+		// bus access outside the pure pages); the last one, for the readout
+		uint32_t events = 0;
+		uint16_t addr = 0;
+		uint8_t kind = 0;
+		bool pure_read[256] = {}, pure_write[256] = {};
+		void touch(uint16_t a, uint8_t k) { events++; addr = a; kind = k; }
 
 		virtual ~memory_interface() {}
 		virtual uint8_t read(uint16_t adr) = 0;
@@ -325,11 +338,18 @@ private:
 		bool operator==(const idle_regs &) const = default;
 	};
 	idle_regs idle_state() const;
-	uint16_t m_idle_pc = 0, m_idle_ipc = 0;   // loop head; start of the current instruction
-	bool m_idle_valid = false, m_idle_saved = false;
-	int m_idle_fail = 0;
-	uint64_t m_idle_clock = 0, m_idle_mark = 0;
-	idle_regs m_idle_regs = {};
+	struct idle_entry
+	{
+		bool valid = false, saved = false;
+		uint16_t pc = 0;
+		uint32_t events = 0;
+		int fail = 0;
+		uint64_t mark = 0;
+		idle_regs regs = {};
+	};
+	idle_entry m_idle_tab[8];
+	uint16_t m_idle_ipc = 0;              // start of the current instruction
+	uint64_t m_idle_clock = 0;
 	void idle_check(int start);
 
 	// functions

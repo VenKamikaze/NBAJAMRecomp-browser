@@ -77,15 +77,21 @@ Every 2 seconds a box at the bottom of the picture (and `adb logcat -s NbaTv`) s
 - **idle loops skipped** the share of each CPU's cycles spent waiting in a loop that was skipped
   (see below);
 - **display frame** the milliseconds of drawing the picture (WebGL), the menus and input;
-- **browser** the share of time outside the page (between animation frames), and what one clock
-  read costs here;
-- **sound** the sound queue (below): how full it is, the level it starts playing at, how often it
-  ran dry and how much was dropped, since the last report.
+- **browser** the share of time outside the page (between animation frames), and what timing
+  costs here: per change of part, how many changes a frame has, and how long a timed frame takes;
+- **main cpu loops / sound cpu loops** the loops each CPU spent the most cycles in (by the address
+  a backward jump goes to), how much of each was skipped, and what kept the rest from being
+  skipped: the share of passes that touched something (and the last address touched), or whose
+  registers moved on;
+- **sound** the sound queue (below): how full it is, the level it starts playing at, how fast it
+  played, how often it ran dry and how much was dropped, since the last report.
 
 Reading the clock is slow in a WebView (microseconds), and 0.2 read it thousands of times a frame:
 the readout itself slowed the game a lot. Since 0.3 the parts are timed on one emulated frame in
-eight, the clock's own cost is taken off, and the other frames only time their total, so the
-game runs at almost its normal speed with the readout on.
+eight and the other frames only time their total. The timing's own cost is taken off: 0.3
+measured a clock read at start-up, which on a Shield came out far above what it costs once warm,
+so most parts came out as 0; since 0.4 it is the timed frames' extra time over the others, per
+change of part.
 
 ### Speed and sound, 0.3
 
@@ -102,6 +108,30 @@ game runs at almost its normal speed with the readout on.
   an AudioWorklet, which plays them on the browser's audio thread from its own queue: it starts
   playing at 50 ms, and if it runs dry within a second of starting (uneven frames) it starts at
   25 ms more next time, up to 150 ms. Beyond 100 ms over that the oldest samples are dropped.
+
+### 0.4
+
+A match on a Shield with 0.3 (readout on): 38-44 fps, an emulated frame 16-18 ms of the 18.3 it may
+take, the display at 17 Hz, the browser idle 2 %, idle loops skipped about 0 %, the sound running
+dry 2-3 times every 2 seconds. The game's own wait loops are not like the benchmark's.
+
+- **Wider idle-loop skipping.** A few loop heads are tracked at once, each with its own snapshot,
+  so a wait loop with a loop inside it (walking a list, polling several things) is seen. Reads
+  that cannot change what a loop sees no longer stop the skip: the main CPU's VRAM, graphics ROM,
+  NVRAM, inputs, palette, DMA registers and its own I/O registers (not the counters that move with
+  time); the sound CPU's YM2151 status. A write that leaves memory as it was (a flag set again)
+  and a watchdog kick do not either. Within a time slice every device's state is fixed: timers
+  fire only between slices. Benchmarks with such loops give the same RAM, picture, audio and
+  sound-board state with the skip on and off; one runs 1.6x faster in WebAssembly.
+- **Which loops, and why not.** The readout lists the busiest loops and what keeps each from
+  being skipped (above), to aim the next step at the game's real loops.
+- **Sound speed follows the game.** Below its target the sound queue plays up to 7 % slower, above
+  it up to 2 % faster: a game running a little under full speed sounds slightly lower instead of
+  breaking up (no breaks down to 95 % speed in a simulation; under about 93 % gaps come back).
+- **Lighter menus.** The launcher and menus are drawn in software every frame at the drawable's
+  height (up to 900 lines; a Shield's WebView draws at 1920x1080): 125 ms a frame on a Shield.
+  With `?tv=1` the app draws them at 540 lines, the page's own height (`?uilines=N` to choose):
+  2.7x less work (30 to 11 ms in desktop Chromium at density 2).
 
 ## Controls
 
@@ -159,7 +189,9 @@ From the same work, in OpenOMF's own code (worth checking in any port's input co
   and RAM directly instead of through the board's bus (29 % less time per frame in a benchmark, natively and in
   WebAssembly; the emulation is unchanged) and the timing above. On a Shield it ran about 15 fps in a match with
   the readout on (most of that the readout's own clock reads) and almost normally without it, with the sound
-  stuttering. 0.3 skips idle loops, moves the sound to an AudioWorklet and makes the readout cheap (above).
+  stuttering. 0.3 skips idle loops, moves the sound to an AudioWorklet and makes the readout cheap (above); with
+  it a match ran 38-44 fps with the readout on and was playable but a few frames short without. 0.4 widens the
+  skip, lists the loops that remain, lets the sound speed follow the game and lightens the menus.
 - The document picker on a Shield, and the remote's Menu key (not in the spike's log).
 
 ## Debugging

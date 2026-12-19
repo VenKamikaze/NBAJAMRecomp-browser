@@ -21,6 +21,7 @@ var NBA_BASE = '/nbajam';
 //                       nbamht), like --game on the desktop
 //   ?perf=1             time each part (CPUs, blitter, sound, drawing) and show the share of
 //                       time each takes, every 2 s, over the picture and on the console
+//   ?uilines=N          draw the menus at most N lines high (default 900; 540 with ?tv=1)
 //   ?audio=sdl          sound through SDL (on the page's main thread) instead of an AudioWorklet
 //   ?idleskip=0         run the CPUs' idle loops instruction by instruction (the default skips
 //                       them; the game runs the same either way, this only costs speed)
@@ -32,6 +33,9 @@ if (nbaParams.get('game')) Module['arguments'].push('--game', nbaParams.get('gam
 // ?host=1: start by hosting a room (for the game of ?game=, else the first one available)
 if (nbaParams.get('host') === '1') Module['arguments'].push('--host-room');
 if (nbaParams.get('perf') === '1') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_PERF'] = '1'; }); }
+// a TV: the page is 960x540 CSS pixels, so the menu layer (drawn in software every frame) needs
+// no more than 540 lines (?uilines=N to choose)
+if (nbaParams.get('uilines') || nbaParams.get('tv') === '1') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_UI_LINES'] = nbaParams.get('uilines') || '540'; }); }
 if (nbaParams.get('audio') === 'sdl') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_AUDIO'] = 'sdl'; }); }
 if (nbaParams.get('idleskip') === '0') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_IDLESKIP'] = '0'; }); }
 // ?nettrace=N: log the online game's frame and state hash every N frames (tests; default 300)
@@ -246,7 +250,9 @@ window.addEventListener('pagehide', function () { if (nbaReady()) _nbarc_flush()
 // worklet, which plays them on the browser's audio thread from its own queue. The queue starts
 // playing at 'target' samples (50 ms) and, when it runs dry within a second of starting (uneven
 // frames, not a pause), grows that by 25 ms, up to 150 ms; beyond target + 100 ms the oldest
-// samples are dropped, keeping the delay bounded. Without AudioWorklet (an old browser, a page
+// samples are dropped, keeping the delay bounded. Below the target it plays up to 7 % slower and
+// above it up to 2 % faster, so a game running a little under full speed sounds a little lower
+// rather than breaking up. Without AudioWorklet (an old browser, a page
 // that is not https or localhost) the game keeps SDL's output.
 // ---------------------------------------------------------------------------
 Module['nbaAudio'] = (function () {
@@ -256,12 +262,12 @@ Module['nbaAudio'] = (function () {
     "class NbaOut extends AudioWorkletProcessor {",
     "  constructor() {",
     "    super();",
-    "    this.buf = new Float32Array(1 << 15); this.r = 0; this.n = 0;",
+    "    this.buf = new Float32Array(1 << 15); this.r = 0; this.n = 0; this.f = 0; this.rateSum = 0; this.rateN = 0;",
     "    this.target = 2400; this.playing = false; this.run = 0; this.under = 0; this.dropped = 0;",
     "    this.port.onmessage = (e) => {",
     "      const d = e.data;",
-    "      if (d === 'clear') { this.n = 0; this.playing = false; return; }",
-    "      if (d === 'stats') { this.port.postMessage({ queued: this.n, target: this.target, underruns: this.under, dropped: this.dropped }); return; }",
+    "      if (d === 'clear') { this.n = 0; this.f = 0; this.playing = false; return; }",
+    "      if (d === 'stats') { const st = { queued: this.n, target: this.target, underruns: this.under, dropped: this.dropped, rate: this.rateN ? this.rateSum / this.rateN : 1 }; this.rateSum = 0; this.rateN = 0; this.port.postMessage(st); return; }",
     "      const m = this.buf.length;",
     "      for (let i = 0; i < d.length; i++) {",
     "        if (this.n === m) { this.r = (this.r + 1) % m; this.n--; this.dropped++; }",
@@ -276,9 +282,18 @@ Module['nbaAudio'] = (function () {
     "    if (!this.playing && this.n >= this.target) { this.playing = true; this.run = 0; }",
     "    let i = 0;",
     "    if (this.playing) {",
-    "      for (; i < out.length && this.n > 0; i++) { out[i] = this.buf[this.r]; this.r = (this.r + 1) % m; this.n--; }",
+    "      // below its target the queue plays up to 7 % slower (a game a little under full speed",
+    "      // sounds a little lower instead of breaking up), above it up to 2 % faster",
+    "      const rate = Math.min(1.02, Math.max(0.93, 1 + 0.1 * (this.n - this.target) / this.target));",
+    "      this.rateSum += rate; this.rateN++;",
+    "      for (; i < out.length && this.n > 1; i++) {",
+    "        const a = this.buf[this.r], b = this.buf[(this.r + 1) % m];",
+    "        out[i] = a + (b - a) * this.f;",
+    "        this.f += rate;",
+    "        while (this.f >= 1 && this.n > 1) { this.f -= 1; this.r = (this.r + 1) % m; this.n--; }",
+    "      }",
     "      this.run += i;",
-    "      if (i < out.length) { this.playing = false; this.under++; if (this.run < 48000) this.target = Math.min(this.target + 1200, 7200); }",
+    "      if (i < out.length) { this.playing = false; this.f = 0; this.under++; if (this.run < 48000) this.target = Math.min(this.target + 1200, 7200); }",
     "    }",
     "    for (; i < out.length; i++) out[i] = 0;",
     "    return true;",
@@ -324,8 +339,8 @@ Module['nbaAudio'] = (function () {
         var p = self.prev || { underruns: 0, dropped: 0 };
         self.prev = st;
         var ms = function (n) { return Math.round(n / RATE * 1000); };
-        var line = 'sound: queue ' + ms(st.queued) + ' ms, plays from ' + ms(st.target) + ' ms, ran dry ' +
-          (st.underruns - p.underruns) + 'x, dropped ' + ms(st.dropped - p.dropped) + ' ms';
+        var line = 'sound: queue ' + ms(st.queued) + ' ms, plays from ' + ms(st.target) + ' ms, speed ' +
+          Math.round(st.rate * 1000) / 10 + '%, ran dry ' + (st.underruns - p.underruns) + 'x, dropped ' + ms(st.dropped - p.dropped) + ' ms';
         console.log('perf: ' + line);
         if (show) show(line);
       });

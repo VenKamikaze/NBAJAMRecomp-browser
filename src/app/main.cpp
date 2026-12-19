@@ -6,6 +6,7 @@
 #include "recomp/rc_abi.h"
 #include "cpu/tms34010/tms34010.h"
 #include "cpu/m6809/m6809.h"
+#include "idle_diag.h"
 #include "lang.h"
 #include "miniz.h"
 #include "shaders.h"
@@ -46,7 +47,7 @@ static void persist_fs()
 static struct
 {
 	long game = 0, sampled = 0, plain = 0, shown = 0, calls = 0;
-	double plain_ms = 0, busy_ms = 0;
+	double plain_ms = 0, sampled_ms = 0, busy_ms = 0;
 } pf;
 
 // ---------------------------------------------------------------------------
@@ -985,28 +986,38 @@ static void perf_report(arcade_machine *m, double hz)
 		return;
 	}
 	double span = t - t0;
+	// what timing a part costs, measured here: the timed frames' extra time over the untimed ones,
+	// per part change (a clock read at startup is no guide: a WebView's clock gets faster once warm)
+	long changes = 0;
+	for (int p = perf::other; p <= perf::copy; p++) changes += perf::intervals[p];
+	double cost = perf::clock_cost;
+	if (pf.sampled && pf.plain && changes)
+		cost = std::max(0.0, pf.sampled_ms / pf.sampled - pf.plain_ms / pf.plain) / (double(changes) / pf.sampled);
 	double part[perf::count] = {}, sampled = 0;
 	for (int p = perf::other; p <= perf::copy; p++)
 	{
-		part[p] = std::max(0.0, perf::acc[p] - perf::intervals[p] * perf::clock_cost);
+		part[p] = std::max(0.0, perf::acc[p] - perf::intervals[p] * cost);
 		sampled += part[p];
 	}
 	double frame_ms = pf.plain ? pf.plain_ms / pf.plain : pf.sampled ? sampled / pf.sampled : 0;
 	auto ms = [&](int p) { return sampled > 0 ? part[p] / sampled * frame_ms : 0.0; };
 	auto dms = [&](int p) { return perf::disp_n[p] ? std::max(0.0, perf::disp[p] / perf::disp_n[p] - perf::clock_cost) : 0.0; };
+	double timed_ms = pf.sampled ? pf.sampled_ms / pf.sampled : 0;
 	auto skip = [&](int i) { u64 tot = idle[i + 1] - idle0[i + 1]; return tot ? int(100.0 * double(idle[i] - idle0[i]) / double(tot) + 0.5) : 0; };
-	char line[512];
+	std::string loops = m ? m->idle_loops(idle[1] - idle0[1], idle[3] - idle0[3]) : std::string();
+	char line[1536];
 	snprintf(line, sizeof line,
 	         "perf: game %.1f/%.1f fps, %d drawn, display %.0f Hz"
 	         " | game frame %.1f ms of %.1f: main cpu %.1f, sound cpu %.1f, blitter %.1f, scanlines %.1f, sound %.1f, copy %.1f, other %.1f"
 	         " | idle loops skipped: main cpu %d%%, sound cpu %d%%"
 	         " | display frame: draw %.1f ms, menus %.1f, input %.1f"
-	         " | browser %d%% (clock read %.1f us)",
+	         " | browser %d%% (timing: %.1f us a change, %.0f changes, timed frame %.1f ms)%s%s",
 	         pf.game * 1000.0 / span, hz, int(pf.shown * 1000.0 / span + 0.5), pf.calls * 1000.0 / span,
 	         frame_ms, 1000.0 / hz, ms(perf::cpu0), ms(perf::cpu1), ms(perf::blit), ms(perf::lines), ms(perf::synth), ms(perf::copy), ms(perf::other),
 	         skip(0), skip(2),
 	         dms(perf::d_present), dms(perf::d_ui), dms(perf::d_events),
-	         std::max(0, int(100 - pf.busy_ms * 100 / span + 0.5)), perf::clock_cost * 1000);
+	         std::max(0, int(100 - pf.busy_ms * 100 / span + 0.5)), cost * 1000, pf.sampled ? double(changes) / pf.sampled : 0.0, timed_ms,
+	         loops.empty() ? "" : " | ", loops.c_str());
 	SDL_Log("%s", line);
 #ifdef __EMSCRIPTEN__
 	EM_ASM({ if (Module.nbaPerf) Module.nbaPerf(UTF8ToString($0)); }, line);
@@ -1026,12 +1037,14 @@ static void perf_run_frame(arcade_machine &m)
 	if (!perf::on) { m.run_frame(); return; }
 	if (pf.game++ % 8 == 0)
 	{
+		double t = perf::now();
 		perf::cur = perf::other;
-		perf::last = perf::now();
+		perf::last = t;
 		perf::active = true;
 		m.run_frame();
 		perf::enter(perf::other);
 		perf::active = false;
+		pf.sampled_ms += perf::now() - t;
 		pf.sampled++;
 	}
 	else
@@ -1235,7 +1248,9 @@ int app::run()
 	// no sound is not fatal (e.g. a system without a supported audio server)
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) std::fprintf(stderr, "audio: %s\n", SDL_GetError());
 	if (const char *p = getenv("NBA_PERF")) perf::on = atoi(p) != 0;
+	idle_diag::on = perf::on;
 	if (perf::on) { perf::clock_cost = perf::measure_clock(); SDL_Log("perf: a clock read takes %.2f us", perf::clock_cost * 1000); }
+	if (const char *p = getenv("NBA_UI_LINES")) m_ui_lines = std::clamp(atoi(p), 240, 2160);
 	// idle-loop skipping (on by default; the emulation is the same either way): NBA_IDLESKIP=0 turns it off
 	if (const char *p = getenv("NBA_IDLESKIP")) tms34010_device::idle_skip = m6809_base_device::idle_skip = atoi(p) != 0;
 	std::fprintf(stderr, "NBA JAM Recomp %s - video: %s, audio: %s\n", app_version().c_str(), SDL_GetCurrentVideoDriver(),

@@ -249,7 +249,7 @@ void m6809_base_device::device_start()
 
 void m6809_base_device::device_reset()
 {
-	m_idle_valid = false;
+	for (auto &e : m_idle_tab) e.valid = false;
 	m_nmi_asserted = false;
 	m_lds_encountered = false;
 	m_free_run = false;
@@ -627,43 +627,54 @@ m6809_base_device::idle_regs m6809_base_device::idle_state() const
 }
 
 // As tms34010_device::idle_check: the iteration from the previous visit of this PC was clean
-// (no write, only direct pages: m_mintf->dirty) and came back to the same state, so the
-// following ones would too; charge whole iterations, leaving the last, partial one to run.
-// Only this CPU writes its RAM and picks the ROM bank, so the loop may span slices: an interrupt
-// line raised in between is taken (stack writes: dirty) or, masked, changes nothing. Reset
-// forgets the loop.
+// (no access that can change what it sees: m_mintf->events did not move) and came back to the
+// same state, so the following ones would too; charge whole iterations, leaving the last,
+// partial one to run. Only this CPU writes its RAM and picks the ROM bank, so the loop may span
+// slices: an interrupt line raised in between is taken (the handler acknowledges it on the bus)
+// or, masked, changes nothing. Reset forgets the loops.
 void m6809_base_device::idle_check(int start)
 {
 	uint64_t now = m_idle_clock + uint64_t(start - m_icount);
-	bool same = m_idle_valid && m_pc.w == m_idle_pc;
-	bool dirty = m_mintf->dirty;
-	if (same && !dirty && m_idle_saved && idle_state() == m_idle_regs)
+	idle_entry &e = m_idle_tab[m_pc.w & 7];
+	if (!e.valid || e.pc != m_pc.w)
 	{
-		int64_t k = int64_t(now - m_idle_mark);
+		e.valid = true;
+		e.pc = m_pc.w;
+		e.fail = 0;
+		e.saved = false;
+		e.mark = now;
+		e.events = m_mintf->events;
+		return;
+	}
+	bool clean = e.events == m_mintf->events;
+	int64_t k = int64_t(now - e.mark);
+	uint64_t skipped = 0;
+	bool changed = false;
+	if (clean && e.saved && idle_state() == e.regs)
+	{
 		if (k > 0 && m_icount > k)
 		{
 			int64_t n = (m_icount - 1) / k;
 			m_icount -= int(n * k);
-			idle_skipped += uint64_t(n * k);
-			now += uint64_t(n * k);
+			skipped = uint64_t(n * k);
+			idle_skipped += skipped;
+			now += skipped;
 		}
 	}
-	else if (!same)
+	else if (clean && (e.fail++ < 2 || (e.fail & 7) == 0))
 	{
-		m_idle_pc = m_pc.w;
-		m_idle_valid = true;
-		m_idle_fail = 0;
-		m_idle_saved = false;
-	}
-	else if (!dirty && (m_idle_fail++ < 2 || (m_idle_fail & 7) == 0))
-	{
-		m_idle_regs = idle_state();
-		m_idle_saved = true;
+		e.regs = idle_state();
+		e.saved = true;
+		changed = true;
 	}
 	else
-		m_idle_saved = false;
-	m_idle_mark = now;
-	m_mintf->dirty = false;
+	{
+		e.saved = false;
+		changed = clean;
+	}
+	if (idle_diag::on) idle_stats.note(m_pc.w, uint64_t(k), !clean, changed && e.fail > 1, m_mintf->addr, m_mintf->kind, skipped);
+	e.mark = now;
+	e.events = m_mintf->events;
 }
 
 
@@ -677,29 +688,34 @@ void m6809_base_device::idle_check(int start)
 uint8_t m6809_base_device::mi_default::read(uint16_t adr)
 {
 	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
-	dirty = true;
+	if (!pure_read[adr >> 8]) touch(adr, idle_diag::read);
 	return program.read_byte(adr);
 }
 
 uint8_t m6809_base_device::mi_default::read_opcode(uint16_t adr)
 {
 	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
-	dirty = true;
+	if (!pure_read[adr >> 8]) touch(adr, idle_diag::fetch);
 	return csprogram.read_byte(adr);
 }
 
 uint8_t m6809_base_device::mi_default::read_opcode_arg(uint16_t adr)
 {
 	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
-	dirty = true;
+	if (!pure_read[adr >> 8]) touch(adr, idle_diag::fetch);
 	return cprogram.read_byte(adr);
 }
 
 
 void m6809_base_device::mi_default::write(uint16_t adr, uint8_t val)
 {
-	dirty = true;
-	if (uint8_t *p = wpage[adr >> 8]) { p[adr & 0xff] = val; DIRECT(adr, val); return; }
+	if (uint8_t *p = wpage[adr >> 8])
+	{
+		if (p[adr & 0xff] != val) { touch(adr, idle_diag::write); p[adr & 0xff] = val; }   // the same value: memory as it was
+		DIRECT(adr, val);
+		return;
+	}
+	if (!pure_write[adr >> 8]) touch(adr, idle_diag::write);
 	program.write_byte(adr, val);
 }
 

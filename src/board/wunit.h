@@ -46,6 +46,14 @@ public:
 	bool cheat_read(u32 a, u16 &v) override;
 	bool cheat_write(u32 a, u16 data, u16 mask) override;
 	cpu_device *soundcpu() override { return &m_dcs.cpu(); }
+	std::string idle_loops(u64 mc, u64) override
+	{
+		auto &m = m_maincpu.idle_stats;
+		m.total = mc;
+		std::string r = "main cpu loops: " + m.top(3, 8);
+		m.clear();
+		return r;
+	}
 	void idle_cycles(u64 &ms, u64 &mt, u64 &ss, u64 &st) override
 	{
 		ms = m_maincpu.idle_skipped; mt = m_maincpu.total_cycles();

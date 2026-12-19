@@ -207,6 +207,10 @@ void williams_adpcm_sound::update_pages()
 		else if (a >= 0xc000) r = &m_rom[0x10000 + 0x4000 + 7 * 0x8000 + (a - 0xc000)];
 		if (m_hidden_end && m_hidden_start <= u16(a + 0xff) && m_hidden_end >= a) { r = nullptr; w = nullptr; }
 		m_cpu.set_direct_page(p, r, w);
+		// idle loops: the YM2151's status moves only with its timers (between slices) and this
+		// CPU's writes; reading it has no side effect (the OKI's status moves with time, the
+		// command latch's read acknowledges)
+		m_cpu.set_pure_page(p, a >= 0x2400 && a < 0x2800, false);
 	}
 }
 

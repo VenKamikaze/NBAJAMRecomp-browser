@@ -180,6 +180,14 @@ public:
 	TIMER_CALLBACK_MEMBER(scanline_callback);
 
 protected:
+	// idle loops (tms34010_device::idle_skip): counts the accesses that can change what a loop
+	// sees (writes that change memory, reads with side effects or of values that move on their
+	// own); the last one, for the readout
+	uint32_t m_idle_events = 0;
+	uint32_t m_idle_addr = 0;
+	uint8_t m_idle_kind = 0;
+	void idle_touch(uint32_t a, uint8_t kind) { m_idle_events++; m_idle_addr = a; m_idle_kind = kind; }
+
 	enum
 	{
 		REG020_VESYNC,
@@ -956,6 +964,7 @@ protected:
 
 struct rc_module;
 #include "../../../recomp/rc_abi.h"
+#include "idle_diag.h"
 
 class tms34010_device : public tms340x0_device
 {
@@ -984,9 +993,16 @@ public:
 	// is a fixed point - nothing else changes the memory it read, so every further iteration is
 	// the same. Its cycles are then charged for whole iterations without running them, ending
 	// at the same instruction and cycle as running them would. Off: idle_skip = false.
+	// A loop can contain loops (a wait loop that walks a list): the last few loop heads are kept,
+	// each with its own snapshot. Reads the board marks as pure (no side effect, a value that
+	// changes only through this CPU's writes or between time slices) and writes that leave
+	// memory as it was do not disturb a loop.
 	static inline bool idle_skip = true;
 	uint64_t idle_skipped = 0;            // cycles charged without running (perf readout)
-	void idle_forget() { m_idle_pc = ~offs_t(0); m_idle_saved = false; }   // memory changed from outside
+	idle_diag::table idle_stats;          // the loops seen, while idle_diag::on (perf readout)
+	void idle_forget() { for (auto &e : m_idle_tab) { e.pc = ~offs_t(0); e.saved = false; } }   // memory changed from outside
+	// pure(ctx, bit address, write): true when that bus access cannot change what a loop sees
+	void set_pure_access(bool (*pure)(void *, offs_t, bool), void *ctx) { m_pure = pure; m_pure_ctx = ctx; }
 
 protected:
 	// device-level overrides
@@ -1019,14 +1035,32 @@ private:
 	rc_host m_rch = {};
 	static void rc_exec(void *cpu, uint16_t op);
 
-	// idle loops (see idle_skip)
-	offs_t m_idle_pc = ~offs_t(0);
-	bool m_idle_dirty = true, m_idle_saved = false;
-	int m_idle_fail = 0;
-	uint64_t m_idle_clock = 0, m_idle_mark = 0;   // cycles run by this CPU; at the snapshot
-	uint32_t m_idle_st = 0;
-	uint32_t m_idle_regs[31] = {};
+	// idle loops (see idle_skip): loop heads by PC
+	struct idle_entry
+	{
+		offs_t pc = ~offs_t(0);
+		uint32_t events = 0;           // m_idle_events at the last visit
+		bool saved = false;
+		int fail = 0;
+		uint64_t mark = 0;             // m_idle_clock at the last visit
+		uint32_t st = 0;
+		uint32_t regs[31] = {};
+	};
+	idle_entry m_idle_tab[8];
+	uint64_t m_idle_clock = 0;         // cycles run by this CPU
+	bool (*m_pure)(void *, offs_t, bool) = nullptr;
+	void *m_pure_ctx = nullptr;
 	void idle_check(int start_icount);
+	bool pure_read(offs_t a)
+	{
+		// the CPU's own I/O registers: all but the counters that move with time
+		if ((a >> 9) == (0xc0000000 >> 9))
+		{
+			int r = (a >> 4) & 0x1f;
+			return r != REG_HCOUNT && r != REG_REFCNT && r != REG_INTPEND;
+		}
+		return m_pure && m_pure(m_pure_ctx, a, false);
+	}
 
 	offs_t m_drom_base = 0, m_dram_base = 0;
 	const u16 *m_drom = nullptr;
@@ -1044,7 +1078,7 @@ private:
 	{
 		uint32_t w = (a - m_drom_base) >> 4;
 		if (w < m_drom_words) return verify(a, m_drom[w]);
-		m_idle_dirty = true;
+		if (!pure_read(a)) idle_touch(a, idle_diag::fetch);
 		return m_cache.read_word(a);
 	}
 	inline uint16_t read_word_direct(offs_t a)
@@ -1053,14 +1087,19 @@ private:
 		if (w < m_dram_words) return verify(a, m_dram[w]);
 		w = (a - m_drom_base) >> 4;
 		if (w < m_drom_words) return verify(a, m_drom[w]);
-		m_idle_dirty = true;
+		if (!pure_read(a)) idle_touch(a, idle_diag::read);
 		return m_program.read_word(a);
 	}
 	inline void write_word_direct(offs_t a, uint16_t v)
 	{
-		m_idle_dirty = true;
 		uint32_t w = (a - m_dram_base) >> 4;
-		if (w < m_dram_words) { m_dram[w] = v; verify(a, v); return; }
+		if (w < m_dram_words)
+		{
+			if (m_dram[w] != v) { idle_touch(a, idle_diag::write); m_dram[w] = v; }   // the same value: memory as it was
+			verify(a, v);
+			return;
+		}
+		if (!(m_pure && m_pure(m_pure_ctx, a, true))) idle_touch(a, idle_diag::write);
 		m_program.write_word(a, v);
 	}
 
