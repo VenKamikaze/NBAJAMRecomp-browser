@@ -19,6 +19,8 @@ var NBA_BASE = '/nbajam';
 //   ?refresh=1          download them again anyway
 //   ?game=<id>          start that game straight away (nbajam, nbajamte, nbajamse, nbahangt,
 //                       nbamht), like --game on the desktop
+//   ?perf=1             time each part (CPUs, blitter, sound, drawing) and show the share of
+//                       time each takes, every 2 s, over the picture and on the console
 // ---------------------------------------------------------------------------
 var nbaParams = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
 Module['nbaUrlErrors'] = [];
@@ -27,6 +29,7 @@ if (nbaParams.get('game')) Module['arguments'].push('--game', nbaParams.get('gam
 // ?host=1: start by hosting a room (for the game of ?game=, else the first one available)
 if (nbaParams.get('host') === '1') Module['arguments'].push('--host-room');
 // ?nettrace=N: log the online game's frame and state hash every N frames (tests; default 300)
+if (nbaParams.get('perf') === '1') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_PERF'] = '1'; }); }
 if (nbaParams.get('nettrace')) { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_NET_TRACE'] = nbaParams.get('nettrace'); }); }
 
 function nbaRomUrls() {

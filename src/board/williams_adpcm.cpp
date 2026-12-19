@@ -129,6 +129,7 @@ void williams_adpcm_sound::start(const u8 *u3, const u8 *u12, const u8 *u13, aud
 	m_machine.add_cpu(m_cpu);
 	m_cpu.set_bus(AS_PROGRAM, &m_bus);
 	m_cpu.start();
+	update_pages();
 
 	m_ym.start(m_machine, ADPCM_FM_CLOCK.value(), 0.10f * 1.0f);
 	m_ym.irq_cb = [this](int state) { m_cpu.set_input_line(M6809_FIRQ_LINE, state); };
@@ -178,6 +179,7 @@ void williams_adpcm_sound::reset_write(int state)
 	if (state)
 	{
 		m_rombank = 0;
+		update_pages();
 		m_sound_int_state = 0;
 		m_cpu.set_input_line(M6809_FIRQ_LINE, CLEAR_LINE);
 		m_cpu.set_input_line(M6809_IRQ_LINE, CLEAR_LINE);
@@ -188,6 +190,24 @@ void williams_adpcm_sound::reset_write(int state)
 	}
 	else
 		m_cpu.set_input_line(INPUT_LINE_RESET, CLEAR_LINE);
+}
+
+// Pages the CPU reads (and for RAM, writes) without going through cpu_read / cpu_write: the
+// same bytes those return, for every address where they do nothing else. I/O (0x2000-0x3fff) and
+// the pages holding the hidden protection RAM stay on the bus.
+void williams_adpcm_sound::update_pages()
+{
+	for (int p = 0; p < 256; p++)
+	{
+		u16 a = u16(p << 8);
+		const u8 *r = nullptr;
+		u8 *w = nullptr;
+		if (a < 0x2000) { r = w = &m_ram[a]; }
+		else if (a >= 0x4000 && a < 0xc000) r = &m_rom[0x10000 + m_rombank * 0x8000 + (a - 0x4000)];
+		else if (a >= 0xc000) r = &m_rom[0x10000 + 0x4000 + 7 * 0x8000 + (a - 0xc000)];
+		if (m_hidden_end && m_hidden_start <= u16(a + 0xff) && m_hidden_end >= a) { r = nullptr; w = nullptr; }
+		m_cpu.set_direct_page(p, r, w);
+	}
 }
 
 u8 williams_adpcm_sound::cpu_read(u16 a)
@@ -219,7 +239,7 @@ void williams_adpcm_sound::cpu_write(u16 a, u8 d)
 	if (a < 0x2000) { m_ram[a] = d; return; }
 	switch (a & 0xfc00)
 	{
-		case 0x2000: m_rombank = d & 7; break;
+		case 0x2000: m_rombank = d & 7; update_pages(); break;
 		case 0x2400: m_ym_writes++; m_ym.write(a & 1, d); break;
 		case 0x2800: m_dac_writes++; m_dac.write(d); break;
 		case 0x2c00: m_oki_cmds++; m_oki.write(d); break;

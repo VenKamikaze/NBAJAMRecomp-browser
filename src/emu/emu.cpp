@@ -1,5 +1,6 @@
 // emu.cpp - minimal MAME-compatible framework implementation
 #include "emu.h"
+#include "perf.h"
 
 #include <cstdarg>
 
@@ -158,6 +159,7 @@ void screen_device::update_partial(int scanline)
 		if (y >= m_visarea.min_y && y <= m_visarea.max_y && m_update_ind16)
 		{
 			rectangle clip(m_visarea.min_x, m_visarea.max_x, y, y);
+			perf::scope ps(perf::lines);
 			m_update_ind16(*this, m_bitmap, clip);
 		}
 	}
@@ -364,6 +366,7 @@ void running_machine::run_until(const attotime &target)
 
 		for (cpu_device *cpu : m_cpus)
 		{
+			perf::scope ps(cpu == m_cpus[0] ? perf::cpu0 : perf::cpu1);
 			m_executing = cpu;
 			cpu->run_until(next);
 			m_executing = nullptr;

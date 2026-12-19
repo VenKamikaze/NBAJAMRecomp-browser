@@ -1,6 +1,7 @@
 // audio.h - tiny time-based audio streams + mixer (MAME sound_stream in miniature)
 #pragma once
 #include "emu.h"
+#include "perf.h"
 
 // A source generates mono samples at its native rate, on demand up to "now".
 class stream_source
@@ -22,6 +23,7 @@ public:
 		if (n <= 0) return;
 		size_t old = m_buf.size();
 		m_buf.resize(old + size_t(n));
+		perf::scope ps(perf::synth);
 		generate(&m_buf[old], n);
 	}
 	std::vector<float> m_buf;
@@ -42,6 +44,7 @@ public:
 	// Render everything up to now into 'out' (appended), returns samples added.
 	int render(std::vector<float> &out)
 	{
+		perf::scope ps(perf::synth);
 		attotime now = m_machine->time();
 		double exact = (now - m_last).as_double() * m_out_rate + m_frac;
 		int n = int(exact);

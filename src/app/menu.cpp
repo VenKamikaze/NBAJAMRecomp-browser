@@ -1,6 +1,7 @@
 // menu.cpp - the menus: launcher (game list + status card), settings / pause pages with tabs
 // (game, cheats, video, controls, machine, system), online game, about; drawn on a
 // window-resolution canvas (ui_draw.h) over the game picture.
+#include "perf.h"
 #include "app.h"
 #include "lang.h"
 #include "shaders.h"
@@ -1084,6 +1085,7 @@ static void draw_game_overlay(ui_canvas &c, netplay &net, bool net_game)
 
 void app::ui_draw(ui_canvas &c)
 {
+	perf::scope ps(perf::ui);
 	int ww = 1280, wh = 720;
 	if (m_gl.ok()) SDL_GL_GetDrawableSize(m_win, &ww, &wh);
 	else if (m_ren) SDL_GetRendererOutputSize(m_ren, &ww, &wh);

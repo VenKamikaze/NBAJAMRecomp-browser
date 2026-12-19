@@ -1,6 +1,7 @@
 // wunit.cpp - Midway Wolf-unit board (see header)
 #include "wunit.h"
 #include "../recomp/rc_abi.h"
+#include "perf.h"
 
 static constexpr u32 CPU_CLOCK = 50000000;
 static constexpr u32 PIXEL_CLOCK = 8000000;
@@ -27,6 +28,10 @@ wunit_machine::wunit_machine(wunit_roms roms, int pic_upper)
 
 	m_machine.add_cpu(m_maincpu);
 	m_maincpu.set_bus(AS_PROGRAM, this);
+	// program ROM and main RAM straight from the core: the bus does nothing else there (read16 / write16)
+	static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the program ROM is kept as little-endian words");
+	m_maincpu.set_direct_rom(0xff800000, reinterpret_cast<const u16 *>(m_roms.program.data()), u32(m_roms.program.size() / 2));
+	m_maincpu.set_direct_ram(0x01000000, m_ram.data(), u32(m_ram.size()));
 	m_maincpu.set_halt_on_reset(false);
 	m_maincpu.set_pixel_clock(PIXEL_CLOCK);
 	m_maincpu.set_pixels_per_clock(1);
@@ -72,6 +77,7 @@ void wunit_machine::run_frame()
 
 void wunit_machine::capture_frame()
 {
+	perf::scope ps(perf::copy);
 	screen_device &scr = m_machine.screen();
 	const rectangle &vis = scr.visible_area();
 	int w = vis.width(), h = vis.height();

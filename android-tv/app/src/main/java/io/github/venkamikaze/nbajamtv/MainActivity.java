@@ -142,12 +142,13 @@ public class MainActivity extends Activity {
     //   adb shell am start -n io.github.venkamikaze.nbajamtv/.MainActivity --es relay wss://HOST/vnet
     //   ... --es rom_user NAME --es rom_pass PASSWORD   (HTTP basic authentication for the ROM downloads)
     //   ... --es game nbajamte   (boot that game; "" for the launcher)
+    //   ... --es perf 1          (show where the time goes, over the picture; 0 to hide)
     // Returns whether anything changed.
     private boolean handleIntent(Intent intent) {
         if (intent == null) { return false; }
         boolean changed = false;
         SharedPreferences.Editor ed = prefs.edit();
-        for (String k : new String[] { "relay", "rom_user", "rom_pass", "game" }) {
+        for (String k : new String[] { "relay", "rom_user", "rom_pass", "game", "perf" }) {
             String v = intent.getStringExtra(k);
             if (v != null) { ed.putString(k, v.trim()); changed = true; Log.i(TAG, "setting " + k + " changed"); }
         }
@@ -173,6 +174,7 @@ public class MainActivity extends Activity {
         if (!relay.isEmpty()) { q.append("&relay=").append(enc(relay)); }
         String game = prefs.getString("game", "");
         if (!game.isEmpty()) { q.append("&game=").append(enc(game)); }
+        if ("1".equals(prefs.getString("perf", ""))) { q.append("&perf=1"); }
         Log.i(TAG, "start: " + names.size() + " ROM ZIP(s) " + names + (relay.isEmpty() ? ", no relay" : ", relay set"));
         return ORIGIN + "/index.html" + q;
     }

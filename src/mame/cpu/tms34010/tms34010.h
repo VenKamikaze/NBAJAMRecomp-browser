@@ -972,6 +972,13 @@ public:
 	virtual void io_register_w(offs_t offset, u16 data, u16 mem_mask = ~u16(0)) override;
 	virtual u16 io_register_r(offs_t offset) override;
 
+	// Plain memory the board lets the core reach directly instead of through its bus (program
+	// ROM, main RAM): words of 16 bits from bit address 'base' on. Only for memory where the bus
+	// does nothing else on an access, so the result is the same, just without two virtual calls
+	// and the board's address decoding on every opcode fetch and memory access.
+	void set_direct_rom(offs_t base, const u16 *words, uint32_t count) { m_drom_base = base; m_drom = words; m_drom_words = count; }
+	void set_direct_ram(offs_t base, u16 *words, uint32_t count) { m_dram_base = base; m_dram = words; m_dram_words = count; }
+
 protected:
 	// device-level overrides
 	virtual void device_start() override ATTR_COLD;
@@ -1002,6 +1009,38 @@ private:
 	const rc_module *m_rc = nullptr;
 	rc_host m_rch = {};
 	static void rc_exec(void *cpu, uint16_t op);
+
+	offs_t m_drom_base = 0, m_dram_base = 0;
+	const u16 *m_drom = nullptr;
+	u16 *m_dram = nullptr;
+	uint32_t m_drom_words = 0, m_dram_words = 0;
+	// a word through the direct regions, else the bus (addresses below 'base' wrap to large offsets)
+	// NBA_VERIFY_DIRECT: every direct access is checked against the bus (tests)
+#ifdef NBA_VERIFY_DIRECT
+	uint16_t verify(offs_t a, uint16_t v) { if (m_program.read_word(a) != v) { fprintf(stderr, "tms34010 direct %08x\n", a); abort(); } return v; }
+#else
+	uint16_t verify(offs_t, uint16_t v) { return v; }
+#endif
+	inline uint16_t fetch_word(offs_t a)
+	{
+		uint32_t w = (a - m_drom_base) >> 4;
+		if (w < m_drom_words) return verify(a, m_drom[w]);
+		return m_cache.read_word(a);
+	}
+	inline uint16_t read_word_direct(offs_t a)
+	{
+		uint32_t w = (a - m_dram_base) >> 4;
+		if (w < m_dram_words) return verify(a, m_dram[w]);
+		w = (a - m_drom_base) >> 4;
+		if (w < m_drom_words) return verify(a, m_drom[w]);
+		return m_program.read_word(a);
+	}
+	inline void write_word_direct(offs_t a, uint16_t v)
+	{
+		uint32_t w = (a - m_dram_base) >> 4;
+		if (w < m_dram_words) { m_dram[w] = v; verify(a, v); return; }
+		m_program.write_word(a, v);
+	}
 
 	virtual void execute_run() override;
 };

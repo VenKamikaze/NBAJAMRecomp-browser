@@ -3,6 +3,7 @@
 // Zsolt Vasvari, Ernesto Corvi, Aaron Giles). Drawing code is MAME's, verbatim.
 #include "midway_video.h"
 #include "midtunit_v.ipp"
+#include "perf.h"
 
 void midtunit_video_device::start(const u8 *gfxrom, size_t gfxrom_size)
 {
@@ -401,24 +402,27 @@ void midtunit_video_device::dma_w(offs_t offset, u16 data, u16 mem_mask)
 		m_dma_state.endskip = m_dma_register[DMA_LRSKIP];
 	}
 
-	if (m_dma_state.xstep == 0x100 && m_dma_state.ystep == 0x100)
 	{
-		if (command & 0x80)
-			((this)->*(m_dma_draw_skip_noscale[(command & 0x1f) * 8 + bpp]))();
+		perf::scope ps(perf::blit);   // the whole blit happens here, inside a CPU write
+		if (m_dma_state.xstep == 0x100 && m_dma_state.ystep == 0x100)
+		{
+			if (command & 0x80)
+				((this)->*(m_dma_draw_skip_noscale[(command & 0x1f) * 8 + bpp]))();
+			else
+				((this)->*(m_dma_draw_noskip_noscale[(command & 0x1f) * 8 + bpp]))();
+			pixels = m_dma_state.width * m_dma_state.height;
+		}
 		else
-			((this)->*(m_dma_draw_noskip_noscale[(command & 0x1f) * 8 + bpp]))();
-		pixels = m_dma_state.width * m_dma_state.height;
-	}
-	else
-	{
-		if (command & 0x80)
-			((this)->*(m_dma_draw_skip_scale[(command & 0x1f) * 8 + bpp]))();
-		else
-			((this)->*(m_dma_draw_noskip_scale[(command & 0x1f) * 8 + bpp]))();
-		if (m_dma_state.xstep && m_dma_state.ystep)
-			pixels = ((m_dma_state.width << 8) / m_dma_state.xstep) * ((m_dma_state.height << 8) / m_dma_state.ystep);
-		else
-			pixels = 0;
+		{
+			if (command & 0x80)
+				((this)->*(m_dma_draw_skip_scale[(command & 0x1f) * 8 + bpp]))();
+			else
+				((this)->*(m_dma_draw_noskip_scale[(command & 0x1f) * 8 + bpp]))();
+			if (m_dma_state.xstep && m_dma_state.ystep)
+				pixels = ((m_dma_state.width << 8) / m_dma_state.xstep) * ((m_dma_state.height << 8) / m_dma_state.ystep);
+			else
+				pixels = 0;
+		}
 	}
 
 skipdma:

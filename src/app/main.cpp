@@ -26,6 +26,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include "perf.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -39,6 +40,8 @@ static void persist_fs()
 	EM_ASM({ if (Module.nbaPersist) Module.nbaPersist(); });
 }
 #endif
+
+static int perf_game_frames = 0, perf_shown_frames = 0;   // perf_report(): frames run, frames drawn
 
 // ---------------------------------------------------------------------------
 // configuration (nbajam_recomp.ini next to the executable)
@@ -365,6 +368,8 @@ void app::open_window()
 // the game picture (with the shader) and the menu layer on top; either may be missing
 void app::present(const u32 *px, int w, int h, const ui_canvas *ui)
 {
+	perf::scope ps(perf::present);
+	if (px) perf_shown_frames++;
 	if (m_shot && ui && getenv("NBA_SHOT_UI")) save_screenshot(ui->px.data(), ui->w, ui->h);   // tests: the menu layer
 	else if (m_shot && px) save_screenshot(px, w, h);
 	else if (m_shot && ui) save_screenshot(ui->px.data(), ui->w, ui->h);
@@ -988,6 +993,7 @@ bool app::game_step()
 	}
 	if (ran)
 	{
+		perf_game_frames++;
 		m_abuf.clear();
 		m_mach->take_audio(m_abuf);
 		if (m_audio && !m_abuf.empty() && !m_hidden)
@@ -1002,11 +1008,48 @@ bool app::game_step()
 }
 
 // ---------------------------------------------------------------------------
+// performance report (?perf=1 in the browser, NBA_PERF=1 natively): every 2 s, the share of
+// wall time each part took, on the console and (browser) in a line over the picture
+// ---------------------------------------------------------------------------
+static void perf_report(double hz)
+{
+	static double t0 = 0;
+	static int calls = 0;
+	calls++;
+	double t = perf::now();
+	if (t0 == 0) { t0 = t; perf::last = t; std::fill(std::begin(perf::acc), std::end(perf::acc), 0.0); calls = perf_game_frames = perf_shown_frames = 0; return; }
+	double span = t - t0;
+	if (span < 2000) return;
+	perf::enter(perf::cur);   // bring the running part up to date
+	auto pc = [&](int p) { return int(perf::acc[p] * 100 / span + 0.5); };
+	double emu = perf::acc[perf::cpu0] + perf::acc[perf::cpu1] + perf::acc[perf::blit] + perf::acc[perf::lines] + perf::acc[perf::synth] + perf::acc[perf::copy];
+	char line[400];
+	snprintf(line, sizeof line,
+	         "perf: game %.1f/%.1f fps, %d drawn, display %.0f Hz | game frame %.1f ms of %.1f | main cpu %d%% sound cpu %d%% blitter %d%% scanlines %d%% sound %d%% copy %d%% draw %d%% menus %d%% input %d%% other %d%% | idle %d%%",
+	         perf_game_frames * 1000.0 / span, hz, int(perf_shown_frames * 1000.0 / span + 0.5), calls * 1000.0 / span,
+	         perf_game_frames ? emu / perf_game_frames : 0.0, 1000.0 / hz,
+	         pc(perf::cpu0), pc(perf::cpu1), pc(perf::blit), pc(perf::lines), pc(perf::synth), pc(perf::copy),
+	         pc(perf::present), pc(perf::ui), pc(perf::events), pc(perf::other), pc(perf::idle));
+	SDL_Log("%s", line);
+#ifdef __EMSCRIPTEN__
+	EM_ASM({ if (Module.nbaPerf) Module.nbaPerf(UTF8ToString($0)); }, line);
+#endif
+	t0 = t;
+	calls = perf_game_frames = perf_shown_frames = 0;
+	std::fill(std::begin(perf::acc), std::end(perf::acc), 0.0);
+}
+
+// ---------------------------------------------------------------------------
 // main loop
 // ---------------------------------------------------------------------------
 void app::frame()
 {
-	poll_events();
+	perf::scope perf_frame(perf::other);   // the time between calls counts as idle
+	if (perf::on) perf_report(m_screen == screen::game && m_mach ? m_mach->refresh_hz() : 60.0);
+	{
+		perf::scope ps(perf::events);
+		poll_events();
+	}
 	// NBA_UI_SCRIPT: automated menu walk for tests, e.g. "size1280x800,wait30,shot,down,ok,wait90,shot,quit"
 	if (static const char *script = getenv("NBA_UI_SCRIPT"); script)
 	{
@@ -1092,7 +1135,7 @@ void app::frame()
 		m_next_frame += 1.0 / hz;
 		double wait = m_next_frame - double(SDL_GetPerformanceCounter()) / double(SDL_GetPerformanceFrequency());
 		bool behind = m_net_game && m_net.buffered() > m_net.delay() + 1;
-		if (wait > 0 && !behind) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+		if (wait > 0 && !behind) { perf::scope ps(perf::idle); std::this_thread::sleep_for(std::chrono::duration<double>(wait)); }
 		else if (wait < -0.1) m_next_frame = now;
 		return;
 	}
@@ -1112,6 +1155,7 @@ int app::run()
 	}
 	// no sound is not fatal (e.g. a system without a supported audio server)
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) std::fprintf(stderr, "audio: %s\n", SDL_GetError());
+	if (const char *p = getenv("NBA_PERF")) perf::on = atoi(p) != 0;
 	std::fprintf(stderr, "NBA JAM Recomp %s - video: %s, audio: %s\n", app_version().c_str(), SDL_GetCurrentVideoDriver(),
 	             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
 #ifdef __EMSCRIPTEN__

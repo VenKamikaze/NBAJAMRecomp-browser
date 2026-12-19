@@ -169,6 +169,7 @@ also reads and answers datagrams at once instead of waiting for the next animati
 | `?relaywt=URL`, `?certhash=HEX` | WebTransport URL / development certificate hash |
 | `?host=1` | start by hosting a room (for `?game=`, else the first available game) |
 | `?nettrace=N` | log `net: frame N hash ...` every N frames (tests; default 300) |
+| `?perf=1` | every 2 s, the share of time each part takes (CPUs, blitter, scanlines, sound, drawing, idle) and the emulated fps, over the picture and on the console |
 
 ## Android TV
 
@@ -211,6 +212,12 @@ unchanged apart from the pad-to-player assignment, which both builds share.
   under Node).
 * Speed of the T-Unit interpreter (same machine, single thread): native 603 fps, wasm (Node /
   V8) 371 fps, about 62 % of native and ~6.8x the 54.7 fps the game needs.
+* Direct memory paths: the TMS34010 reads its program ROM and main RAM, and the sound board's
+  M6809 its RAM and ROM banks, directly instead of through the board's bus (two virtual calls and
+  the address decoding on every access). A synthetic T-Unit benchmark (a TMS34010 loop of field
+  moves, calls and register work; a 6809 loop switching ROM banks and writing the YM2151) runs in
+  29 % less time per frame natively and in WebAssembly, with the same RAM, picture and audio. Built
+  with `-DNBA_VERIFY_DIRECT`, every direct access is checked against the bus.
 * Headless Chromium with two mocked **non-standard** pads (a generic USB pad as Chrome reports
   it on Windows, with reordered face buttons and the d-pad on one axis; an Xbox 360 pad as
   Firefox on Linux reports it without a mapping, with the d-pad on axes 6/7 and triggers resting

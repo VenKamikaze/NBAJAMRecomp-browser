@@ -61,6 +61,23 @@ adb shell am start -n io.github.venkamikaze.nbajamtv/.MainActivity --es relay ws
 adb shell am start -n io.github.venkamikaze.nbajamtv/.MainActivity --es game nbajamte
 ```
 
+### Where the time goes
+
+```sh
+adb shell am start -n io.github.venkamikaze.nbajamtv/.MainActivity --es perf 1   # 0 to hide it again
+```
+
+Every 2 seconds a box at the bottom of the picture (and `adb logcat -s NbaTv`) shows:
+
+- **game** the emulated frames per second against the board's 54.7, and how many were drawn;
+- **game frame** the milliseconds one emulated frame takes, against the 18.3 it may take;
+- the share of wall time of each part: the main CPU (TMS34010), the sound CPU (M6809), the blitter,
+  the scanlines, sound synthesis (YM2151, OKI, DAC), the copy of the picture, drawing it (WebGL),
+  the menus, input and the rest;
+- **idle** the time the page is not running, between animation frames. Near 0 % with the game under
+  54.7 fps: the CPU is the limit. Plenty idle with the game still slow: the limit is elsewhere (the
+  WebView's drawing, the GPU).
+
 ## Controls
 
 | Input | In the app |
@@ -113,9 +130,9 @@ From the same work, in OpenOMF's own code (worth checking in any port's input co
 ## Not known yet
 
 - **Speed.** The browser build runs every game on the T-Unit interpreter in WebAssembly (the recompiled modules are
-  not loaded, see `web/README.md`). On a desktop it does 371 fps against the 54.7 the game needs; the Shield's
-  Tegra X1 is several times slower, so whether it keeps full speed there is the first thing to check
-  (`adb logcat -s NbaTv` has the page's console).
+  not loaded, see `web/README.md`). 0.1 was too slow on a Shield in single player. 0.2 has the CPUs read their ROM
+  and RAM directly instead of through the board's bus (29 % less time per frame in a benchmark, natively and in
+  WebAssembly; the emulation is unchanged) and the timing above, to see what is left.
 - The document picker on a Shield, and the remote's Menu key (not in the spike's log).
 
 ## Debugging

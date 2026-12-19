@@ -28,6 +28,7 @@
   #room-code { width: 7em; text-transform: uppercase; font: inherit; padding: 4px 6px; background: #1a1410; color: #fff; border: 1px solid #666; border-radius: 6px; }
   .invite { color: #ffcc66; }
   #sound { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); padding: 6px 14px; border-radius: 8px; background: rgba(40, 20, 8, .9); border: 1px solid #ff6a00; font-size: 13px; display: none; }
+  #perf { position: fixed; left: 6px; right: 6px; bottom: 6px; padding: 4px 8px; border-radius: 6px; background: rgba(0, 0, 0, .7); color: #9f9; font: 12px/1.35 monospace; white-space: pre-wrap; pointer-events: none; display: none; }
   .key { display: inline-block; padding: 0 6px; border: 1px solid #888; border-radius: 4px; font-size: 12px; }
   #status { position: fixed; left: 0; right: 0; bottom: 40%; text-align: center; color: #aaa; }
   /* ?tv=1 (the Android TV app, android-tv/): the app is full screen already and has no mouse */
@@ -39,6 +40,7 @@
 <body>
 <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
 <div id="status">Loading...</div>
+<div id="perf"></div>
 <div id="sound">Sound is off: click or press any key</div>
 <div id="bar"><span id="room"></span><button id="b-invite" style="display:none">Invite</button><button id="b-roms">ROMs</button><button id="b-fs">Fullscreen</button></div>
 
@@ -80,6 +82,12 @@
     setStatus: function (t) { statusEl.textContent = t; statusEl.style.display = t ? 'block' : 'none'; },
     onRuntimeInitialized: function () { refreshRoms(); showUrlErrors(); },
     nbaStartHeld: true,                 // the panel is open: pads do not reach the game yet
+    // ?perf=1: the C++ side's report every 2 s, one part per line
+    nbaPerf: function (t) {
+      var el = document.getElementById('perf');
+      el.textContent = t.replace(/^perf: /, '').split(' | ').join('\n');
+      el.style.display = 'block';
+    },
   };
 
   function showUrlErrors() {

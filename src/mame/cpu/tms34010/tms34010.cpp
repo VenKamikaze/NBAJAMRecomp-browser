@@ -145,7 +145,7 @@ uint16_t tms34010_device::ROPCODE()
 {
 	uint32_t pc = m_pc;
 	m_pc += 2 << 3;
-	return m_cache.read_word(pc);
+	return fetch_word(pc);
 }
 
 uint16_t tms34020_device::ROPCODE()
@@ -159,7 +159,7 @@ int16_t tms34010_device::PARAM_WORD()
 {
 	uint32_t pc = m_pc;
 	m_pc += 2 << 3;
-	return m_cache.read_word(pc);
+	return fetch_word(pc);
 }
 
 int16_t tms34020_device::PARAM_WORD()
@@ -173,7 +173,7 @@ int32_t tms34010_device::PARAM_LONG()
 {
 	uint32_t pc = m_pc;
 	m_pc += 4 << 3;
-	return (uint16_t)m_cache.read_word(pc) | (m_cache.read_word(pc + 16) << 16);
+	return (uint16_t)fetch_word(pc) | (fetch_word(pc + 16) << 16);
 }
 
 int32_t tms34020_device::PARAM_LONG()
@@ -185,7 +185,7 @@ int32_t tms34020_device::PARAM_LONG()
 
 int16_t tms34010_device::PARAM_WORD_NO_INC()
 {
-	return m_cache.read_word(m_pc);
+	return fetch_word(m_pc);
 }
 
 int16_t tms34020_device::PARAM_WORD_NO_INC()
@@ -196,7 +196,7 @@ int16_t tms34020_device::PARAM_WORD_NO_INC()
 int32_t tms34010_device::PARAM_LONG_NO_INC()
 {
 	uint32_t pc = m_pc;
-	return (uint16_t)m_cache.read_word(pc) | (m_cache.read_word(pc + 16) << 16);
+	return (uint16_t)fetch_word(pc) | (fetch_word(pc + 16) << 16);
 }
 
 int32_t tms34020_device::PARAM_LONG_NO_INC()
@@ -206,7 +206,7 @@ int32_t tms34020_device::PARAM_LONG_NO_INC()
 
 uint32_t tms34010_device::TMS34010_RDMEM_WORD(offs_t A)
 {
-	return m_program.read_word(A);
+	return read_word_direct(A);
 }
 
 uint32_t tms34020_device::TMS34010_RDMEM_WORD(offs_t A)
@@ -216,8 +216,8 @@ uint32_t tms34020_device::TMS34010_RDMEM_WORD(offs_t A)
 
 uint32_t tms34010_device::TMS34010_RDMEM_DWORD(offs_t A)
 {
-	uint32_t result = m_program.read_word(A);
-	return result | (m_program.read_word(A+16)<<16);
+	uint32_t result = read_word_direct(A);
+	return result | (read_word_direct(A+16)<<16);
 }
 
 uint32_t tms34020_device::TMS34010_RDMEM_DWORD(offs_t A)
@@ -227,7 +227,7 @@ uint32_t tms34020_device::TMS34010_RDMEM_DWORD(offs_t A)
 
 void tms34010_device::TMS34010_WRMEM_WORD(offs_t A, uint32_t V)
 {
-	m_program.write_word(A,V);
+	write_word_direct(A,V);
 }
 
 void tms34020_device::TMS34010_WRMEM_WORD(offs_t A, uint32_t V)
@@ -240,8 +240,8 @@ void tms34020_device::TMS34010_WRMEM_WORD(offs_t A, uint32_t V)
 
 void tms34010_device::TMS34010_WRMEM_DWORD(offs_t A, uint32_t V)
 {
-	m_program.write_word(A,V);
-	m_program.write_word(A+16,V>>16);
+	write_word_direct(A,V);
+	write_word_direct(A+16,V>>16);
 }
 
 void tms34020_device::TMS34010_WRMEM_DWORD(offs_t A, uint32_t V)
@@ -827,13 +827,27 @@ void tms34010_device::execute_op(uint16_t op)
 // result is identical instruction for instruction.
 void tms34010_device::execute_run()
 {
-	if (!m_rc || debugger_enabled() || (IOREG(REG_HSTCTLH) & 0x8000) || m_reset_deferred)
+	if (debugger_enabled() || (IOREG(REG_HSTCTLH) & 0x8000) || m_reset_deferred)
 	{
 		tms340x0_device::execute_run();
 		return;
 	}
 	m_executing = true;
 	check_interrupt();
+	if (!m_rc)
+	{
+		// the interpreter loop of tms340x0_device::execute_run, with the fetch and the dispatch
+		// called directly rather than through virtual functions
+		do
+		{
+			m_ppc = m_pc;
+			uint16_t op = fetch_word(m_pc);
+			m_pc += 2 << 3;
+			(this->*s_opcode_table[op >> 4])(op);
+		} while (m_icount > 0);
+		m_executing = false;
+		return;
+	}
 	do
 	{
 		if (!m_rc->run(&m_rch))
@@ -845,8 +859,9 @@ void tms34010_device::execute_run()
 				if (!seen) rc_misses.push_back(m_pc);
 			}
 			m_ppc = m_pc;
-			uint16_t op = ROPCODE();
-			execute_op(op);
+			uint16_t op = fetch_word(m_pc);
+			m_pc += 2 << 3;
+			(this->*s_opcode_table[op >> 4])(op);
 			rc_interpreted++;
 		}
 	} while (m_icount > 0);

@@ -1,6 +1,7 @@
 // tunit.cpp - Midway T-unit board (see header)
 #include "tunit.h"
 #include "../recomp/rc_abi.h"
+#include "perf.h"
 
 static const u32 nbajam_prot_values[128] =
 {
@@ -74,6 +75,10 @@ tunit_machine::tunit_machine(tunit_roms roms, tunit_protection prot)
 	// main CPU
 	m_machine.add_cpu(m_maincpu);
 	m_maincpu.set_bus(AS_PROGRAM, this);
+	// program ROM and main RAM straight from the core: the bus does nothing else there (read16 / write16)
+	static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the program ROM is kept as little-endian words");
+	m_maincpu.set_direct_rom(0xff800000, reinterpret_cast<const u16 *>(m_roms.program.data()), u32(m_roms.program.size() / 2));
+	m_maincpu.set_direct_ram(0x01000000, m_ram.data(), u32(m_ram.size()));
 	m_maincpu.set_halt_on_reset(false);
 	m_maincpu.set_pixel_clock(PIXEL_CLOCK);
 	m_maincpu.set_pixels_per_clock(2);
@@ -137,6 +142,7 @@ void tunit_machine::run_frame()
 
 void tunit_machine::capture_frame()
 {
+	perf::scope ps(perf::copy);
 	screen_device &scr = m_machine.screen();
 	const rectangle &vis = scr.visible_area();
 	int w = vis.width(), h = vis.height();

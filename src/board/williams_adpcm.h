@@ -65,7 +65,7 @@ public:
 	int irq_read() { return m_sound_int_state; }
 
 	// sound-CPU-side protection RAM (hidden RAM) range
-	void install_hidden_ram(u16 start, u16 end) { m_hidden_start = start; m_hidden_end = end; }
+	void install_hidden_ram(u16 start, u16 end) { m_hidden_start = start; m_hidden_end = end; update_pages(); }
 
 	mc6809e_device &cpu() { return m_cpu; }
 	u32 m_cmds = 0, m_oki_cmds = 0, m_ym_writes = 0, m_dac_writes = 0;
@@ -79,6 +79,7 @@ private:
 	} m_bus;
 	u8 cpu_read(u16 a);
 	void cpu_write(u16 a, u8 d);
+	void update_pages();   // the CPU's direct pages: RAM, the current ROM bank, the fixed ROM
 
 	running_machine &m_machine;
 	mc6809e_device m_cpu;

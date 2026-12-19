@@ -605,24 +605,35 @@ void m6809_base_device::execute_run()
 }
 
 
+// NBA_VERIFY_DIRECT: every direct access is checked against the bus (tests)
+#ifdef NBA_VERIFY_DIRECT
+#define DIRECT(adr, v) ([&] { uint8_t v_ = (v); if (program.read_byte(adr) != v_) { fprintf(stderr, "m6809 direct %04x\n", adr); abort(); } return v_; }())
+#else
+#define DIRECT(adr, v) (v)
+#endif
+
 uint8_t m6809_base_device::mi_default::read(uint16_t adr)
 {
+	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
 	return program.read_byte(adr);
 }
 
 uint8_t m6809_base_device::mi_default::read_opcode(uint16_t adr)
 {
+	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
 	return csprogram.read_byte(adr);
 }
 
 uint8_t m6809_base_device::mi_default::read_opcode_arg(uint16_t adr)
 {
+	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
 	return cprogram.read_byte(adr);
 }
 
 
 void m6809_base_device::mi_default::write(uint16_t adr, uint8_t val)
 {
+	if (uint8_t *p = wpage[adr >> 8]) { p[adr & 0xff] = val; DIRECT(adr, val); return; }
 	program.write_byte(adr, val);
 }
 

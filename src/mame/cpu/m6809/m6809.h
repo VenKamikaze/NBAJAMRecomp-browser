@@ -28,6 +28,9 @@ class m6809_base_device : public cpu_device
 {
 public:
 	auto interrupt_vector_read() { return m_vector_read_func.bind(); }
+
+	// direct access to one 256-byte page (see memory_interface::rpage); after start()
+	void set_direct_page(int page, const uint8_t *r, uint8_t *w) { m_mintf->rpage[page & 0xff] = r; m_mintf->wpage[page & 0xff] = w; }
 	auto sync_acknowledge_write() { return m_syncack_write_func.bind(); }
 
 protected:
@@ -38,6 +41,10 @@ protected:
 	public:
 		memory_access<16, 0, 0, ENDIANNESS_BIG>::cache cprogram, csprogram;
 		memory_access<16, 0, 0, ENDIANNESS_BIG>::specific program;
+		// 256-byte pages the board lets mi_default reach directly (plain RAM and ROM, where the
+		// bus does nothing else on an access); null: through the bus
+		const uint8_t *rpage[256] = {};
+		uint8_t *wpage[256] = {};
 
 		virtual ~memory_interface() {}
 		virtual uint8_t read(uint16_t adr) = 0;
