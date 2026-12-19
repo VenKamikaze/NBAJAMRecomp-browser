@@ -1,0 +1,62 @@
+// NBA JAM Recomp for Android TV: the browser build (make web -> dist/web) in a full-screen WebView.
+// No dependencies beyond the Android SDK. See ../android-tv/README.md.
+
+plugins {
+    id 'com.android.application'
+}
+
+// Your ROM ZIPs' download addresses, one per line: android-tv/rom-urls.txt (gitignored), or the file NBA_ROM_URLS
+// names. They go into this APK only, never into the repository. Without one the app still plays the ROMs already in
+// the browser's store, pushed to the app's folder (adb) or added with the page's file picker.
+def romUrlsFile = file(System.getenv('NBA_ROM_URLS') ?: "$rootDir/rom-urls.txt")
+def romUrls = romUrlsFile.isFile() ? romUrlsFile.readLines().collect { it.trim() }.findAll { it && !it.startsWith('#') } : []
+
+android {
+    namespace 'io.github.venkamikaze.nbajamtv'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'io.github.venkamikaze.nbajamtv'
+        minSdk 24          // Android 7; the Shield runs Android 11
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+        buildConfigField 'String[]', 'ROM_URLS',
+                '{' + romUrls.collect { '"' + it.replace('\\', '\\\\').replace('"', '\\"') + '"' }.join(', ') + '}'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // the browser build, bundled as www/ (copied by bundleWeb)
+            assets.srcDirs += ["$buildDir/generated/web-assets"]
+        }
+    }
+
+    // stored, not deflated: the asset server then gives the page a Content-Length
+    androidResources {
+        noCompress 'wasm', 'zip'
+    }
+}
+
+// dist/web (make web) goes into the APK; NBA_WEB=DIR chooses another build.
+def webSite = file(System.getenv('NBA_WEB') ?: "$rootDir/../dist/web")
+tasks.register('bundleWeb', Sync) {
+    from(webSite)
+    into("$buildDir/generated/web-assets/www")
+    doFirst {
+        if (!new File(webSite, 'index.wasm').isFile()) {
+            throw new GradleException("no browser build in $webSite: run `make web` first (see web/README.md)")
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn 'bundleWeb' }

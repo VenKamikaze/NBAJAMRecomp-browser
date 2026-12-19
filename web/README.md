@@ -170,6 +170,12 @@ also reads and answers datagrams at once instead of waiting for the next animati
 | `?host=1` | start by hosting a room (for `?game=`, else the first available game) |
 | `?nettrace=N` | log `net: frame N hash ...` every N frames (tests; default 300) |
 
+## Android TV
+
+`android-tv/` wraps this build in a sideloaded Android TV app (a full-screen WebView, tested
+input handling from the OpenOMF port's Shield spike; `?tv=1` gives the page its TV hints). See
+`android-tv/README.md`.
+
 ## How it works
 
 | Part | Desktop | Browser |

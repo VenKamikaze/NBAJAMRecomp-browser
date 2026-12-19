@@ -1,0 +1,8 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.apk
+# your own ROM download addresses: never committed (see README.md, "ROMs")
+rom-urls.txt

@@ -30,6 +30,10 @@
   #sound { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); padding: 6px 14px; border-radius: 8px; background: rgba(40, 20, 8, .9); border: 1px solid #ff6a00; font-size: 13px; display: none; }
   .key { display: inline-block; padding: 0 6px; border: 1px solid #888; border-radius: 4px; font-size: 12px; }
   #status { position: fixed; left: 0; right: 0; bottom: 40%; text-align: center; color: #aaa; }
+  /* ?tv=1 (the Android TV app, android-tv/): the app is full screen already and has no mouse */
+  .tv-only { display: none; }
+  html.tv .tv-only { display: inline; }
+  html.tv #b-fs, html.tv .no-tv { display: none; }
 </style>
 </head>
 <body>
@@ -45,11 +49,13 @@
     <p><b>ROMs</b> (stored in this browser only)</p>
     <ul id="roms"><li class="dim">none yet</li></ul>
     <label class="btn">Add ROM ZIPs...<input id="file" type="file" multiple accept=".zip,.bin" hidden></label>
-    <span class="dim">or drop them on the page</span>
+    <span class="dim no-tv">or drop them on the page</span>
     <p><b>Gamepads</b> <span class="dim">(press a button on each pad so the browser reports it; up to 4 players)</span></p>
     <div id="env"></div>
     <ul id="pads"><li class="dim">no pad reported yet</li></ul>
-    <p class="dim">Menu: Esc / F1 / P, or Back+Start on a pad. Players take pads in the order they connect;
+    <p class="dim"><span class="no-tv">Menu: Esc / F1 / P, or Back+Start on a pad.</span>
+      <span class="tv-only">Menu: Back on the remote or on a pad (Share on a DualShock 4), or the remote's Menu key;
+      L3+R3 if set in Menu &gt; Controls. Hold Back to leave the app.</span> Players take pads in the order they connect;
       to give a pad to another player: Menu &gt; Controls &gt; Pad of player N.
       A pad the browser does not recognise may have its buttons in the wrong place: set it up once in
       Menu &gt; Controls &gt; Pad layout (kept for that pad model).</p>
@@ -58,13 +64,14 @@
       Join room <input id="room-code" maxlength="6" placeholder="CODE" autocomplete="off" spellcheck="false"> <button id="b-join">Join</button></p>
     <button class="go" id="b-play">Play</button>
     <span class="dim">or <span class="key">Enter</span>, or <span class="key">A</span> / <span class="key">Start</span> on a pad
-      (sound needs a click or a key: browsers do not count pad buttons)</span>
+      <span class="no-tv">(sound needs a click or a key: browsers do not count pad buttons)</span></span>
   </div>
 </div>
 
 <!-- the site's settings (the relay for online rooms): see config.js -->
 <script src="config.js"></script>
 <script>
+  if (new URLSearchParams(location.search).get('tv') === '1') document.documentElement.classList.add('tv');
   var overlay = document.getElementById('overlay'), statusEl = document.getElementById('status');
   var Module = {
     canvas: document.getElementById('canvas'),
