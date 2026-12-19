@@ -31,6 +31,11 @@ public:
 
 	// direct access to one 256-byte page (see memory_interface::rpage); after start()
 	void set_direct_page(int page, const uint8_t *r, uint8_t *w) { m_mintf->rpage[page & 0xff] = r; m_mintf->wpage[page & 0xff] = w; }
+
+	// Idle loops: as tms34010_device::idle_skip (a loop iteration that wrote nothing, read only
+	// direct pages and came back to the same registers is charged instead of run)
+	static inline bool idle_skip = true;
+	uint64_t idle_skipped = 0;            // cycles charged without running (perf readout)
 	auto sync_acknowledge_write() { return m_syncack_write_func.bind(); }
 
 protected:
@@ -45,6 +50,7 @@ protected:
 		// bus does nothing else on an access); null: through the bus
 		const uint8_t *rpage[256] = {};
 		uint8_t *wpage[256] = {};
+		bool dirty = true;    // a write or a bus access since the last loop check (idle loops)
 
 		virtual ~memory_interface() {}
 		virtual uint8_t read(uint16_t adr) = 0;
@@ -306,6 +312,25 @@ private:
 
 	// incidentals
 	int                         m_clock_divider;
+
+	// idle loops
+	struct idle_regs
+	{
+		uint16_t pc, ppc, d, w, x, y, u, s, temp, ea;
+		uint8_t dp, cc, opcode;
+		bool cond, lds;
+		int addressing_mode, reg;
+		uint8_t *reg8;
+		PAIR16 *reg16;
+		bool operator==(const idle_regs &) const = default;
+	};
+	idle_regs idle_state() const;
+	uint16_t m_idle_pc = 0, m_idle_ipc = 0;   // loop head; start of the current instruction
+	bool m_idle_valid = false, m_idle_saved = false;
+	int m_idle_fail = 0;
+	uint64_t m_idle_clock = 0, m_idle_mark = 0;
+	idle_regs m_idle_regs = {};
+	void idle_check(int start);
 
 	// functions
 	inline void execute_one();

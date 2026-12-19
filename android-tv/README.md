@@ -69,14 +69,39 @@ adb shell am start -n io.github.venkamikaze.nbajamtv/.MainActivity --es perf 1  
 
 Every 2 seconds a box at the bottom of the picture (and `adb logcat -s NbaTv`) shows:
 
-- **game** the emulated frames per second against the board's 54.7, and how many were drawn;
-- **game frame** the milliseconds one emulated frame takes, against the 18.3 it may take;
-- the share of wall time of each part: the main CPU (TMS34010), the sound CPU (M6809), the blitter,
-  the scanlines, sound synthesis (YM2151, OKI, DAC), the copy of the picture, drawing it (WebGL),
-  the menus, input and the rest;
-- **idle** the time the page is not running, between animation frames. Near 0 % with the game under
-  54.7 fps: the CPU is the limit. Plenty idle with the game still slow: the limit is elsewhere (the
-  WebView's drawing, the GPU).
+- **game** the emulated frames per second against the board's 54.7, how many were drawn, and how
+  often the display called the page;
+- **game frame** the milliseconds one emulated frame takes, against the 18.3 it may take, and its
+  parts: the main CPU (TMS34010), the sound CPU (M6809), the blitter, the scanlines, sound
+  synthesis (YM2151, OKI, DAC), the copy of the picture and the rest;
+- **idle loops skipped** the share of each CPU's cycles spent waiting in a loop that was skipped
+  (see below);
+- **display frame** the milliseconds of drawing the picture (WebGL), the menus and input;
+- **browser** the share of time outside the page (between animation frames), and what one clock
+  read costs here;
+- **sound** the sound queue (below): how full it is, the level it starts playing at, how often it
+  ran dry and how much was dropped, since the last report.
+
+Reading the clock is slow in a WebView (microseconds), and 0.2 read it thousands of times a frame:
+the readout itself slowed the game a lot. Since 0.3 the parts are timed on one emulated frame in
+eight, the clock's own cost is taken off, and the other frames only time their total, so the
+game runs at almost its normal speed with the readout on.
+
+### Speed and sound, 0.3
+
+- **Idle loops skipped.** Both CPUs spend much of each frame in loops that wait for an interrupt
+  or a value only an interrupt changes. When a pass of such a loop wrote nothing, read nothing but
+  RAM and ROM, and came back to the same instruction with the same registers, every further pass
+  until the CPU's time slice ends would be the same, so they are counted (cycles included) instead
+  of run. The CPU ends at the same instruction and cycle as without the skip: the game, its
+  picture and sound are unchanged (a benchmark that waits for interrupts like the game does runs
+  2.7x faster, with the same RAM, picture and audio). `--es idleskip 0` turns it off (slower;
+  for comparison), `--es idleskip 1` on again.
+- **Sound off the page's thread.** SDL's browser audio fills its buffer from the page's main
+  thread, so slow frames made it run late and stutter. The game now hands each frame's samples to
+  an AudioWorklet, which plays them on the browser's audio thread from its own queue: it starts
+  playing at 50 ms, and if it runs dry within a second of starting (uneven frames) it starts at
+  25 ms more next time, up to 150 ms. Beyond 100 ms over that the oldest samples are dropped.
 
 ## Controls
 
@@ -132,7 +157,9 @@ From the same work, in OpenOMF's own code (worth checking in any port's input co
 - **Speed.** The browser build runs every game on the T-Unit interpreter in WebAssembly (the recompiled modules are
   not loaded, see `web/README.md`). 0.1 was too slow on a Shield in single player. 0.2 has the CPUs read their ROM
   and RAM directly instead of through the board's bus (29 % less time per frame in a benchmark, natively and in
-  WebAssembly; the emulation is unchanged) and the timing above, to see what is left.
+  WebAssembly; the emulation is unchanged) and the timing above. On a Shield it ran about 15 fps in a match with
+  the readout on (most of that the readout's own clock reads) and almost normally without it, with the sound
+  stuttering. 0.3 skips idle loops, moves the sound to an AudioWorklet and makes the readout cheap (above).
 - The document picker on a Shield, and the remote's Menu key (not in the spike's log).
 
 ## Debugging

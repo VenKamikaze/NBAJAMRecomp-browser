@@ -979,6 +979,15 @@ public:
 	void set_direct_rom(offs_t base, const u16 *words, uint32_t count) { m_drom_base = base; m_drom = words; m_drom_words = count; }
 	void set_direct_ram(offs_t base, u16 *words, uint32_t count) { m_dram_base = base; m_dram = words; m_dram_words = count; }
 
+	// Idle loops (the interpreter, not a recompiled module): a loop iteration that wrote nothing,
+	// read only direct memory and came back to the same PC with the same registers and status
+	// is a fixed point - nothing else changes the memory it read, so every further iteration is
+	// the same. Its cycles are then charged for whole iterations without running them, ending
+	// at the same instruction and cycle as running them would. Off: idle_skip = false.
+	static inline bool idle_skip = true;
+	uint64_t idle_skipped = 0;            // cycles charged without running (perf readout)
+	void idle_forget() { m_idle_pc = ~offs_t(0); m_idle_saved = false; }   // memory changed from outside
+
 protected:
 	// device-level overrides
 	virtual void device_start() override ATTR_COLD;
@@ -1010,6 +1019,15 @@ private:
 	rc_host m_rch = {};
 	static void rc_exec(void *cpu, uint16_t op);
 
+	// idle loops (see idle_skip)
+	offs_t m_idle_pc = ~offs_t(0);
+	bool m_idle_dirty = true, m_idle_saved = false;
+	int m_idle_fail = 0;
+	uint64_t m_idle_clock = 0, m_idle_mark = 0;   // cycles run by this CPU; at the snapshot
+	uint32_t m_idle_st = 0;
+	uint32_t m_idle_regs[31] = {};
+	void idle_check(int start_icount);
+
 	offs_t m_drom_base = 0, m_dram_base = 0;
 	const u16 *m_drom = nullptr;
 	u16 *m_dram = nullptr;
@@ -1021,10 +1039,12 @@ private:
 #else
 	uint16_t verify(offs_t, uint16_t v) { return v; }
 #endif
+	// (a write or a bus access makes the current loop iteration not idle)
 	inline uint16_t fetch_word(offs_t a)
 	{
 		uint32_t w = (a - m_drom_base) >> 4;
 		if (w < m_drom_words) return verify(a, m_drom[w]);
+		m_idle_dirty = true;
 		return m_cache.read_word(a);
 	}
 	inline uint16_t read_word_direct(offs_t a)
@@ -1033,10 +1053,12 @@ private:
 		if (w < m_dram_words) return verify(a, m_dram[w]);
 		w = (a - m_drom_base) >> 4;
 		if (w < m_drom_words) return verify(a, m_drom[w]);
+		m_idle_dirty = true;
 		return m_program.read_word(a);
 	}
 	inline void write_word_direct(offs_t a, uint16_t v)
 	{
+		m_idle_dirty = true;
 		uint32_t w = (a - m_dram_base) >> 4;
 		if (w < m_dram_words) { m_dram[w] = v; verify(a, v); return; }
 		m_program.write_word(a, v);

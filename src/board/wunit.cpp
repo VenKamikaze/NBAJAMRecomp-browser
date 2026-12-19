@@ -56,6 +56,7 @@ wunit_machine::~wunit_machine() = default;
 void wunit_machine::reset()
 {
 	m_maincpu.reset();
+	m_maincpu.idle_forget();
 	m_dcs.reset_w(0);
 	m_dcs.reset_w(1);
 	pic_generate(m_pic_upper);
@@ -69,6 +70,7 @@ double wunit_machine::refresh_hz() const
 
 void wunit_machine::run_frame()
 {
+	m_maincpu.idle_forget();   // RAM may have changed between frames (cheats, NVRAM)
 	u64 start = m_frames;
 	attotime limit = m_machine.m_basetime + attotime::from_msec(100);
 	while (m_frames == start && m_machine.m_basetime < limit)

@@ -87,6 +87,8 @@
       var el = document.getElementById('perf');
       el.textContent = t.replace(/^perf: /, '').split(' | ').join('\n');
       el.style.display = 'block';
+      // and the sound queue's (the AudioWorklet's; none with SDL's sound)
+      if (Module.nbaAudio) Module.nbaAudio.report(function (line) { el.textContent += '\n' + line; });
     },
   };
 
@@ -98,8 +100,10 @@
     d.textContent = 'Could not download: ' + errs.join(';  ');
     document.getElementById('roms').before(d);
   }
+  // the sound's AudioContext: the AudioWorklet's (web/pre.js), else SDL's
+  function soundContext() { return (Module.nbaAudio && Module.nbaAudio.context()) || (Module.SDL2 && Module.SDL2.audioContext); }
   function resumeSound() {
-    var ac = Module.SDL2 && Module.SDL2.audioContext;
+    var ac = soundContext();
     if (ac && ac.state === 'suspended') ac.resume();
   }
   function overlayOpen() { return !overlay.classList.contains('hidden'); }
@@ -204,7 +208,7 @@
 
   // dismissed with a pad: sound stays off until a click or a key
   setInterval(function () {
-    var ac = Module.SDL2 && Module.SDL2.audioContext;
+    var ac = soundContext();
     document.getElementById('sound').style.display = !overlayOpen() && ac && ac.state === 'suspended' ? 'block' : 'none';
   }, 500);
   document.getElementById('b-fs').onclick = function () { (document.documentElement.requestFullscreen || function () {}).call(document.documentElement); Module.canvas.focus(); };

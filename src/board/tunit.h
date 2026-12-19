@@ -46,6 +46,13 @@ public:
 	std::string status() const override;
 	u32 pc() const override;
 	u32 state_hash() const override { return fnv1a(m_ram.data(), m_ram.size() * 2); }
+	u32 sound_state_hash() const { return fnv1a(m_sound.ram(), 0x2000); }   // tests
+	mc6809e_device &sound_cpu() { return m_sound.cpu(); }
+	void idle_cycles(u64 &ms, u64 &mt, u64 &ss, u64 &st) override
+	{
+		ms = m_maincpu.idle_skipped; mt = m_maincpu.total_cycles();
+		ss = m_sound.cpu().idle_skipped; st = m_sound.cpu().total_cycles();
+	}
 	u32 fingerprint() const override
 	{
 		u32 h = fnv1a(m_roms.program.data(), m_roms.program.size());

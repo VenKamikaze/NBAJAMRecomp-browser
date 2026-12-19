@@ -121,6 +121,7 @@ tunit_machine::~tunit_machine() = default;
 void tunit_machine::reset()
 {
 	m_maincpu.reset();
+	m_maincpu.idle_forget();
 	m_sound.reset();
 	m_sound.reset_write(1);
 	m_sound.reset_write(0);
@@ -134,6 +135,7 @@ double tunit_machine::refresh_hz() const
 
 void tunit_machine::run_frame()
 {
+	m_maincpu.idle_forget();   // RAM may have changed between frames (cheats, NVRAM)
 	u64 start = m_frames;
 	attotime limit = m_machine.m_basetime + attotime::from_msec(100);
 	while (m_frames == start && m_machine.m_basetime < limit)

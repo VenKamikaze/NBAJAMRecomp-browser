@@ -68,6 +68,7 @@ public:
 	void install_hidden_ram(u16 start, u16 end) { m_hidden_start = start; m_hidden_end = end; update_pages(); }
 
 	mc6809e_device &cpu() { return m_cpu; }
+	const u8 *ram() const { return m_ram; }   // 8 KB (tests: a hash of the sound board's state)
 	u32 m_cmds = 0, m_oki_cmds = 0, m_ym_writes = 0, m_dac_writes = 0;
 
 private:

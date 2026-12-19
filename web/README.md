@@ -169,7 +169,9 @@ also reads and answers datagrams at once instead of waiting for the next animati
 | `?relaywt=URL`, `?certhash=HEX` | WebTransport URL / development certificate hash |
 | `?host=1` | start by hosting a room (for `?game=`, else the first available game) |
 | `?nettrace=N` | log `net: frame N hash ...` every N frames (tests; default 300) |
-| `?perf=1` | every 2 s, the share of time each part takes (CPUs, blitter, scanlines, sound, drawing, idle) and the emulated fps, over the picture and on the console |
+| `?perf=1` | every 2 s, the emulated fps, the time of an emulated frame and its parts (CPUs, blitter, scanlines, sound, copy; timed on one frame in eight, less the clock's own cost), the idle loops skipped, the display frame's parts, the time outside the page and the sound queue, over the picture and on the console |
+| `?idleskip=0` | run the CPUs' idle loops in full instead of skipping them (the same game, slower; for comparison) |
+| `?audio=sdl` | sound through SDL (a ScriptProcessorNode on the page's main thread) instead of the AudioWorklet |
 
 ## Android TV
 
@@ -218,6 +220,21 @@ unchanged apart from the pad-to-player assignment, which both builds share.
   moves, calls and register work; a 6809 loop switching ROM banks and writing the YM2151) runs in
   29 % less time per frame natively and in WebAssembly, with the same RAM, picture and audio. Built
   with `-DNBA_VERIFY_DIRECT`, every direct access is checked against the bus.
+* Idle-loop skipping (TMS34010 and M6809, interpreter only): a backward branch that comes back
+  to the same instruction with the same registers and status, after a pass that wrote nothing and
+  read only directly mapped RAM and ROM, is a fixed point: every further pass until the time slice
+  ends is the same, so whole passes are counted instead of run and the last partial one runs
+  normally. The CPU ends at the same instruction and cycle. A loop survives across slices (a taken
+  interrupt writes the stack, so it starts over) and is forgotten every frame (cheats and NVRAM
+  change RAM between frames). On a benchmark that waits for interrupts like the game (a main loop
+  polling a counter that a display interrupt bumps; a 6809 waiting for YM2151 timer FIRQs) the
+  frame takes 63 % less time in WebAssembly (1.37 to 0.51 ms) with the same RAM, picture, audio
+  and sound-board state; 92 % of the main CPU's and 72 % of the sound CPU's cycles are skipped.
+* Sound: an AudioWorklet (`web/pre.js`) plays each frame's samples from its own queue on the
+  browser's audio thread (starts at 50 ms, up to 150 ms if it keeps running dry right after
+  starting, oldest dropped beyond 100 ms over that); without AudioWorklet, or with `?audio=sdl`,
+  SDL's output. Checked headless: chosen by default, SDL with `?audio=sdl`, plays, runs dry and
+  grows, stays bounded and clears.
 * Headless Chromium with two mocked **non-standard** pads (a generic USB pad as Chrome reports
   it on Windows, with reordered face buttons and the d-pad on one axis; an Xbox 360 pad as
   Firefox on Linux reports it without a mapping, with the d-pad on axes 6/7 and triggers resting

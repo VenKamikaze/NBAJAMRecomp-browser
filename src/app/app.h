@@ -167,6 +167,9 @@ private:
 	gl_presenter m_gl;
 	int m_texw = 0, m_texh = 0, m_uiw = 0, m_uih = 0;
 	SDL_AudioDeviceID m_audio = 0;
+	bool m_worklet = false;   // browser: sound goes to the page's AudioWorklet (web/pre.js), not SDL
+	void audio_clear();       // drop the sound that is queued
+	void audio_push(const std::vector<float> &s);
 	// pad of each player: a new pad takes the first free slot (or the one it had before it was
 	// unplugged) and keeps it until it is disconnected or moved in Menu > Controls (at most
 	// 4 pads, one per cabinet panel)

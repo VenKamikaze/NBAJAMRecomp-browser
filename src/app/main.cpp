@@ -5,6 +5,7 @@
 #include "app.h"
 #include "recomp/rc_abi.h"
 #include "cpu/tms34010/tms34010.h"
+#include "cpu/m6809/m6809.h"
 #include "lang.h"
 #include "miniz.h"
 #include "shaders.h"
@@ -41,7 +42,12 @@ static void persist_fs()
 }
 #endif
 
-static int perf_game_frames = 0, perf_shown_frames = 0;   // perf_report(): frames run, frames drawn
+// perf readout (perf_report): counts and times since the last report
+static struct
+{
+	long game = 0, sampled = 0, plain = 0, shown = 0, calls = 0;
+	double plain_ms = 0, busy_ms = 0;
+} pf;
 
 // ---------------------------------------------------------------------------
 // configuration (nbajam_recomp.ini next to the executable)
@@ -368,8 +374,8 @@ void app::open_window()
 // the game picture (with the shader) and the menu layer on top; either may be missing
 void app::present(const u32 *px, int w, int h, const ui_canvas *ui)
 {
-	perf::scope ps(perf::present);
-	if (px) perf_shown_frames++;
+	perf::disp_timer pt(perf::d_present);
+	if (px) pf.shown++;
 	if (m_shot && ui && getenv("NBA_SHOT_UI")) save_screenshot(ui->px.data(), ui->w, ui->h);   // tests: the menu layer
 	else if (m_shot && px) save_screenshot(px, w, h);
 	else if (m_shot && ui) save_screenshot(ui->px.data(), ui->w, ui->h);
@@ -779,7 +785,7 @@ bool app::start_game(int index, bool net_client)
 	m_screen = screen::game;
 	m_next_frame = 0;
 	SDL_SetWindowTitle(m_win, (std::string("NBA JAM Recomp - ") + g.title + (m_net_game ? tr("   [EN RED]", "   [ONLINE]") : "")).c_str());
-	if (m_audio) SDL_ClearQueuedAudio(m_audio);
+	audio_clear();
 	if (!m_net_game)
 		message(!pad_count() ? tr("Esc: menu (controles, video, trucos)", "Esc: menu (controls, video, cheats)")
 		                       : tr("Esc o Back+Start: menu (controles, video, trucos)", "Esc or Back+Start: menu (controls, video, cheats)"), 3500);
@@ -804,7 +810,7 @@ void app::stop_game()
 		if (!err.empty()) message(tr("Red: ", "Network: ") + err, 6000);
 	}
 	m_screen = screen::launcher;
-	if (m_audio) SDL_ClearQueuedAudio(m_audio);
+	audio_clear();
 	SDL_SetWindowTitle(m_win, "NBA JAM Recomp");
 	save_config(m_cfgpath, m_cfg);
 #ifdef __EMSCRIPTEN__
@@ -960,6 +966,83 @@ void app::net_lobby_step()
 	m_net.client_ready(true, "");
 }
 
+// ---------------------------------------------------------------------------
+// performance report (?perf=1 in the browser, NBA_PERF=1 natively), every 2 s: the emulated
+// frame rate, what one emulated frame costs and its parts (timed on one frame in eight, less the
+// clock reads, scaled to the untimed frames' average), the share of idle loops the CPUs skipped,
+// the display frame's parts and the time outside the program ("browser")
+// ---------------------------------------------------------------------------
+static void perf_report(arcade_machine *m, double hz)
+{
+	static double t0 = 0;
+	static u64 idle0[4] = {};
+	double t = perf::now();
+	u64 idle[4] = {};
+	if (m) m->idle_cycles(idle[0], idle[1], idle[2], idle[3]);
+	if (t0 == 0 || t - t0 < 2000)
+	{
+		if (t0 == 0) { t0 = t; std::copy(idle, idle + 4, idle0); }
+		return;
+	}
+	double span = t - t0;
+	double part[perf::count] = {}, sampled = 0;
+	for (int p = perf::other; p <= perf::copy; p++)
+	{
+		part[p] = std::max(0.0, perf::acc[p] - perf::intervals[p] * perf::clock_cost);
+		sampled += part[p];
+	}
+	double frame_ms = pf.plain ? pf.plain_ms / pf.plain : pf.sampled ? sampled / pf.sampled : 0;
+	auto ms = [&](int p) { return sampled > 0 ? part[p] / sampled * frame_ms : 0.0; };
+	auto dms = [&](int p) { return perf::disp_n[p] ? std::max(0.0, perf::disp[p] / perf::disp_n[p] - perf::clock_cost) : 0.0; };
+	auto skip = [&](int i) { u64 tot = idle[i + 1] - idle0[i + 1]; return tot ? int(100.0 * double(idle[i] - idle0[i]) / double(tot) + 0.5) : 0; };
+	char line[512];
+	snprintf(line, sizeof line,
+	         "perf: game %.1f/%.1f fps, %d drawn, display %.0f Hz"
+	         " | game frame %.1f ms of %.1f: main cpu %.1f, sound cpu %.1f, blitter %.1f, scanlines %.1f, sound %.1f, copy %.1f, other %.1f"
+	         " | idle loops skipped: main cpu %d%%, sound cpu %d%%"
+	         " | display frame: draw %.1f ms, menus %.1f, input %.1f"
+	         " | browser %d%% (clock read %.1f us)",
+	         pf.game * 1000.0 / span, hz, int(pf.shown * 1000.0 / span + 0.5), pf.calls * 1000.0 / span,
+	         frame_ms, 1000.0 / hz, ms(perf::cpu0), ms(perf::cpu1), ms(perf::blit), ms(perf::lines), ms(perf::synth), ms(perf::copy), ms(perf::other),
+	         skip(0), skip(2),
+	         dms(perf::d_present), dms(perf::d_ui), dms(perf::d_events),
+	         std::max(0, int(100 - pf.busy_ms * 100 / span + 0.5)), perf::clock_cost * 1000);
+	SDL_Log("%s", line);
+#ifdef __EMSCRIPTEN__
+	EM_ASM({ if (Module.nbaPerf) Module.nbaPerf(UTF8ToString($0)); }, line);
+#endif
+	t0 = t;
+	std::copy(idle, idle + 4, idle0);
+	pf = {};
+	std::fill(std::begin(perf::acc), std::end(perf::acc), 0.0);
+	std::fill(std::begin(perf::intervals), std::end(perf::intervals), 0L);
+	std::fill(std::begin(perf::disp), std::end(perf::disp), 0.0);
+	std::fill(std::begin(perf::disp_n), std::end(perf::disp_n), 0L);
+}
+
+// one emulated frame; with the readout on, its parts are timed on one frame in eight
+static void perf_run_frame(arcade_machine &m)
+{
+	if (!perf::on) { m.run_frame(); return; }
+	if (pf.game++ % 8 == 0)
+	{
+		perf::cur = perf::other;
+		perf::last = perf::now();
+		perf::active = true;
+		m.run_frame();
+		perf::enter(perf::other);
+		perf::active = false;
+		pf.sampled++;
+	}
+	else
+	{
+		double t = perf::now();
+		m.run_frame();
+		pf.plain_ms += perf::now() - t;
+		pf.plain++;
+	}
+}
+
 // runs one emulated frame when it is due; true when it ran
 bool app::game_step()
 {
@@ -973,7 +1056,7 @@ bool app::game_step()
 			cabinet_inputs local = gather_inputs();
 			cabinet_inputs in = m_net.frame_inputs(local.p[0]);
 			m_mach->set_inputs(in);
-			m_mach->run_frame();
+			perf_run_frame(*m_mach);
 			u32 h = m_mach->state_hash();
 			m_net.frame_done(h);
 			ran = true;
@@ -988,55 +1071,42 @@ bool app::game_step()
 		m_mach->set_inputs(gather_inputs());
 		for (auto *c : current_cheats())
 			if (c->kind == cheat_kind::hold && cheat_on(*c)) cheat_hold(*m_mach, *c);
-		m_mach->run_frame();
+		perf_run_frame(*m_mach);
 		ran = true;
 	}
 	if (ran)
 	{
-		perf_game_frames++;
 		m_abuf.clear();
 		m_mach->take_audio(m_abuf);
-		if (m_audio && !m_abuf.empty() && !m_hidden)
+		if ((m_audio || m_worklet) && !m_abuf.empty() && !m_hidden)
 		{
 			for (float &v : m_abuf) v = std::clamp(v * m_cfg.volume * 1.6f, -1.0f, 1.0f);
-			// keep latency bounded (about 120 ms)
-			if (SDL_GetQueuedAudioSize(m_audio) < 48000 * 4 / 8)
-				SDL_QueueAudio(m_audio, m_abuf.data(), Uint32(m_abuf.size() * sizeof(float)));
+			audio_push(m_abuf);
 		}
 	}
 	return ran;
 }
 
-// ---------------------------------------------------------------------------
-// performance report (?perf=1 in the browser, NBA_PERF=1 natively): every 2 s, the share of
-// wall time each part took, on the console and (browser) in a line over the picture
-// ---------------------------------------------------------------------------
-static void perf_report(double hz)
+void app::audio_push(const std::vector<float> &s)
 {
-	static double t0 = 0;
-	static int calls = 0;
-	calls++;
-	double t = perf::now();
-	if (t0 == 0) { t0 = t; perf::last = t; std::fill(std::begin(perf::acc), std::end(perf::acc), 0.0); calls = perf_game_frames = perf_shown_frames = 0; return; }
-	double span = t - t0;
-	if (span < 2000) return;
-	perf::enter(perf::cur);   // bring the running part up to date
-	auto pc = [&](int p) { return int(perf::acc[p] * 100 / span + 0.5); };
-	double emu = perf::acc[perf::cpu0] + perf::acc[perf::cpu1] + perf::acc[perf::blit] + perf::acc[perf::lines] + perf::acc[perf::synth] + perf::acc[perf::copy];
-	char line[400];
-	snprintf(line, sizeof line,
-	         "perf: game %.1f/%.1f fps, %d drawn, display %.0f Hz | game frame %.1f ms of %.1f | main cpu %d%% sound cpu %d%% blitter %d%% scanlines %d%% sound %d%% copy %d%% draw %d%% menus %d%% input %d%% other %d%% | idle %d%%",
-	         perf_game_frames * 1000.0 / span, hz, int(perf_shown_frames * 1000.0 / span + 0.5), calls * 1000.0 / span,
-	         perf_game_frames ? emu / perf_game_frames : 0.0, 1000.0 / hz,
-	         pc(perf::cpu0), pc(perf::cpu1), pc(perf::blit), pc(perf::lines), pc(perf::synth), pc(perf::copy),
-	         pc(perf::present), pc(perf::ui), pc(perf::events), pc(perf::other), pc(perf::idle));
-	SDL_Log("%s", line);
 #ifdef __EMSCRIPTEN__
-	EM_ASM({ if (Module.nbaPerf) Module.nbaPerf(UTF8ToString($0)); }, line);
+	if (m_worklet)
+	{
+		EM_ASM({ Module.nbaAudio.push(HEAPF32.slice($0 >> 2, ($0 >> 2) + $1)); }, s.data(), int(s.size()));
+		return;
+	}
 #endif
-	t0 = t;
-	calls = perf_game_frames = perf_shown_frames = 0;
-	std::fill(std::begin(perf::acc), std::end(perf::acc), 0.0);
+	// keep latency bounded (about 120 ms)
+	if (m_audio && SDL_GetQueuedAudioSize(m_audio) < 48000 * 4 / 8)
+		SDL_QueueAudio(m_audio, s.data(), Uint32(s.size() * sizeof(float)));
+}
+
+void app::audio_clear()
+{
+#ifdef __EMSCRIPTEN__
+	if (m_worklet) EM_ASM({ Module.nbaAudio.clear(); });
+#endif
+	if (m_audio) SDL_ClearQueuedAudio(m_audio);
 }
 
 // ---------------------------------------------------------------------------
@@ -1044,10 +1114,19 @@ static void perf_report(double hz)
 // ---------------------------------------------------------------------------
 void app::frame()
 {
-	perf::scope perf_frame(perf::other);   // the time between calls counts as idle
-	if (perf::on) perf_report(m_screen == screen::game && m_mach ? m_mach->refresh_hz() : 60.0);
+	// the readout: the time spent in here (the rest is the browser's, or sleeping natively)
+	struct busy_timer
 	{
-		perf::scope ps(perf::events);
+		double t = perf::on ? perf::now() : -1;
+		~busy_timer() { if (t >= 0) pf.busy_ms += perf::now() - t; }
+	} busy;
+	if (perf::on)
+	{
+		perf_report(m_mach.get(), m_screen == screen::game && m_mach ? m_mach->refresh_hz() : 60.0);
+		perf::disp_sample = pf.calls++ % 8 == 0;
+	}
+	{
+		perf::disp_timer pt(perf::d_events);
 		poll_events();
 	}
 	// NBA_UI_SCRIPT: automated menu walk for tests, e.g. "size1280x800,wait30,shot,down,ok,wait90,shot,quit"
@@ -1135,7 +1214,7 @@ void app::frame()
 		m_next_frame += 1.0 / hz;
 		double wait = m_next_frame - double(SDL_GetPerformanceCounter()) / double(SDL_GetPerformanceFrequency());
 		bool behind = m_net_game && m_net.buffered() > m_net.delay() + 1;
-		if (wait > 0 && !behind) { perf::scope ps(perf::idle); std::this_thread::sleep_for(std::chrono::duration<double>(wait)); }
+		if (wait > 0 && !behind) { if (busy.t >= 0) { pf.busy_ms += perf::now() - busy.t; busy.t = -1; } std::this_thread::sleep_for(std::chrono::duration<double>(wait)); }
 		else if (wait < -0.1) m_next_frame = now;
 		return;
 	}
@@ -1156,6 +1235,9 @@ int app::run()
 	// no sound is not fatal (e.g. a system without a supported audio server)
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) std::fprintf(stderr, "audio: %s\n", SDL_GetError());
 	if (const char *p = getenv("NBA_PERF")) perf::on = atoi(p) != 0;
+	if (perf::on) { perf::clock_cost = perf::measure_clock(); SDL_Log("perf: a clock read takes %.2f us", perf::clock_cost * 1000); }
+	// idle-loop skipping (on by default; the emulation is the same either way): NBA_IDLESKIP=0 turns it off
+	if (const char *p = getenv("NBA_IDLESKIP")) tms34010_device::idle_skip = m6809_base_device::idle_skip = atoi(p) != 0;
 	std::fprintf(stderr, "NBA JAM Recomp %s - video: %s, audio: %s\n", app_version().c_str(), SDL_GetCurrentVideoDriver(),
 	             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
 #ifdef __EMSCRIPTEN__
@@ -1172,14 +1254,22 @@ int app::run()
 
 	open_window();
 	SDL_StopTextInput();
+#ifdef __EMSCRIPTEN__
+	// the AudioWorklet unless the browser has none (or NBA_AUDIO=sdl, ?audio=sdl)
+	{
+		const char *a = getenv("NBA_AUDIO");
+		if (!(a && !strcmp(a, "sdl"))) m_worklet = EM_ASM_INT({ return Module.nbaAudio && Module.nbaAudio.start() ? 1 : 0; }) != 0;
+		SDL_Log("sound: %s", m_worklet ? "audio worklet" : "SDL");
+	}
+#endif
 	SDL_AudioSpec want{}, have{};
 	want.freq = 48000;
 	want.format = AUDIO_F32SYS;
 	want.channels = 1;
 	want.samples = 1024;
-	m_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+	if (!m_worklet) m_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
 	if (m_audio) SDL_PauseAudioDevice(m_audio, 0);
-	else std::fprintf(stderr, "audio device: %s\n", SDL_GetError());
+	else if (!m_worklet) std::fprintf(stderr, "audio device: %s\n", SDL_GetError());
 
 	refresh_availability();
 	// start on the first available game

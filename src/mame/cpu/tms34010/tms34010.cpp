@@ -837,14 +837,27 @@ void tms34010_device::execute_run()
 	if (!m_rc)
 	{
 		// the interpreter loop of tms340x0_device::execute_run, with the fetch and the dispatch
-		// called directly rather than through virtual functions
-		do
-		{
-			m_ppc = m_pc;
-			uint16_t op = fetch_word(m_pc);
-			m_pc += 2 << 3;
-			(this->*s_opcode_table[op >> 4])(op);
-		} while (m_icount > 0);
+		// called directly rather than through virtual functions; a backward jump may close an
+		// idle loop (idle_check)
+		const int start = m_icount;
+		if (idle_skip)
+			do
+			{
+				m_ppc = m_pc;
+				uint16_t op = fetch_word(m_pc);
+				m_pc += 2 << 3;
+				(this->*s_opcode_table[op >> 4])(op);
+				if (m_pc <= m_ppc) idle_check(start);
+			} while (m_icount > 0);
+		else
+			do
+			{
+				m_ppc = m_pc;
+				uint16_t op = fetch_word(m_pc);
+				m_pc += 2 << 3;
+				(this->*s_opcode_table[op >> 4])(op);
+			} while (m_icount > 0);
+		m_idle_clock += uint64_t(start - m_icount);
 		m_executing = false;
 		return;
 	}
@@ -866,6 +879,48 @@ void tms34010_device::execute_run()
 		}
 	} while (m_icount > 0);
 	m_executing = false;
+}
+
+// Called after a backward jump (to m_pc). The loop from the previous visit of m_pc to this one
+// is idle when it was clean (no write, no access outside direct memory: m_idle_dirty) and it came
+// back to the registers and status saved at that visit. Then nothing can make the next iteration
+// differ - within the slice no other device runs, and the memory it read is only written by this
+// CPU - so n more iterations would also come back here, k cycles each: charge them. n leaves at
+// least one cycle, so the slice still ends inside the last, partial iteration, which runs
+// normally, at the same instruction and cycle as without the skip.
+// Registers are saved on the second clean visit of a PC (the first only notes the PC), then on
+// every 8th one while they keep changing (a counting loop), to keep the cost low.
+void tms34010_device::idle_check(int start)
+{
+	uint64_t now = m_idle_clock + uint64_t(start - m_icount);
+	bool same = m_pc == m_idle_pc;
+	if (same && !m_idle_dirty && m_idle_saved && m_st == m_idle_st && !memcmp(m_idle_regs, m_regs, sizeof m_idle_regs))
+	{
+		int64_t k = int64_t(now - m_idle_mark);
+		if (k > 0 && m_icount > k)
+		{
+			int64_t n = (m_icount - 1) / k;
+			m_icount -= int(n * k);
+			idle_skipped += uint64_t(n * k);
+			now += uint64_t(n * k);
+		}
+	}
+	else if (!same)
+	{
+		m_idle_pc = m_pc;
+		m_idle_fail = 0;
+		m_idle_saved = false;
+	}
+	else if (!m_idle_dirty && (m_idle_fail++ < 2 || (m_idle_fail & 7) == 0))
+	{
+		memcpy(m_idle_regs, m_regs, sizeof m_idle_regs);
+		m_idle_st = m_st;
+		m_idle_saved = true;
+	}
+	else
+		m_idle_saved = false;
+	m_idle_mark = now;
+	m_idle_dirty = false;
 }
 
 void tms34010_device::rc_exec(void *cpu, uint16_t op)

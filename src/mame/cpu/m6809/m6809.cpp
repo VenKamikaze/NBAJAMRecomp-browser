@@ -249,6 +249,7 @@ void m6809_base_device::device_start()
 
 void m6809_base_device::device_reset()
 {
+	m_idle_valid = false;
 	m_nmi_asserted = false;
 	m_lds_encountered = false;
 	m_free_run = false;
@@ -598,10 +599,71 @@ void m6809_base_device::execute_one()
 
 void m6809_base_device::execute_run()
 {
+	if (!idle_skip)
+	{
+		do
+		{
+			execute_one();
+		} while(m_icount > 0);
+		return;
+	}
+	const int start = m_icount;
 	do
 	{
+		// execute_one() can stop inside an instruction (an addressing mode) and finish it on the
+		// next call: the instruction's own PC is the one where it started (empty state stack)
+		if (m_state == 0) m_idle_ipc = m_pc.w;
 		execute_one();
+		// a whole instruction that jumped backward (or to itself)
+		if (m_state == 0 && m_pc.w <= m_idle_ipc) idle_check(start);
 	} while(m_icount > 0);
+	m_idle_clock += uint64_t(start - m_icount);
+}
+
+m6809_base_device::idle_regs m6809_base_device::idle_state() const
+{
+	return { m_pc.w, m_ppc.w, m_q.r.d, m_q.r.w, m_x.w, m_y.w, m_u.w, m_s.w, m_temp.w, m_ea.w,
+	         m_dp, m_cc, m_opcode, m_cond, m_lds_encountered, m_addressing_mode, m_reg, m_reg8, m_reg16 };
+}
+
+// As tms34010_device::idle_check: the iteration from the previous visit of this PC was clean
+// (no write, only direct pages: m_mintf->dirty) and came back to the same state, so the
+// following ones would too; charge whole iterations, leaving the last, partial one to run.
+// Only this CPU writes its RAM and picks the ROM bank, so the loop may span slices: an interrupt
+// line raised in between is taken (stack writes: dirty) or, masked, changes nothing. Reset
+// forgets the loop.
+void m6809_base_device::idle_check(int start)
+{
+	uint64_t now = m_idle_clock + uint64_t(start - m_icount);
+	bool same = m_idle_valid && m_pc.w == m_idle_pc;
+	bool dirty = m_mintf->dirty;
+	if (same && !dirty && m_idle_saved && idle_state() == m_idle_regs)
+	{
+		int64_t k = int64_t(now - m_idle_mark);
+		if (k > 0 && m_icount > k)
+		{
+			int64_t n = (m_icount - 1) / k;
+			m_icount -= int(n * k);
+			idle_skipped += uint64_t(n * k);
+			now += uint64_t(n * k);
+		}
+	}
+	else if (!same)
+	{
+		m_idle_pc = m_pc.w;
+		m_idle_valid = true;
+		m_idle_fail = 0;
+		m_idle_saved = false;
+	}
+	else if (!dirty && (m_idle_fail++ < 2 || (m_idle_fail & 7) == 0))
+	{
+		m_idle_regs = idle_state();
+		m_idle_saved = true;
+	}
+	else
+		m_idle_saved = false;
+	m_idle_mark = now;
+	m_mintf->dirty = false;
 }
 
 
@@ -615,24 +677,28 @@ void m6809_base_device::execute_run()
 uint8_t m6809_base_device::mi_default::read(uint16_t adr)
 {
 	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
+	dirty = true;
 	return program.read_byte(adr);
 }
 
 uint8_t m6809_base_device::mi_default::read_opcode(uint16_t adr)
 {
 	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
+	dirty = true;
 	return csprogram.read_byte(adr);
 }
 
 uint8_t m6809_base_device::mi_default::read_opcode_arg(uint16_t adr)
 {
 	if (const uint8_t *p = rpage[adr >> 8]) return DIRECT(adr, p[adr & 0xff]);
+	dirty = true;
 	return cprogram.read_byte(adr);
 }
 
 
 void m6809_base_device::mi_default::write(uint16_t adr, uint8_t val)
 {
+	dirty = true;
 	if (uint8_t *p = wpage[adr >> 8]) { p[adr & 0xff] = val; DIRECT(adr, val); return; }
 	program.write_byte(adr, val);
 }

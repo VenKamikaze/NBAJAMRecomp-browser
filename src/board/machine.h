@@ -50,6 +50,8 @@ public:
 	virtual u32 pc() const { return 0; }
 	virtual cpu_device *maincpu() { return nullptr; }
 	virtual cpu_device *soundcpu() { return nullptr; }
+	// cycles charged for idle loops without running them, and all cycles, per CPU (perf readout)
+	virtual void idle_cycles(u64 &main_skipped, u64 &main_total, u64 &sound_skipped, u64 &sound_total) { main_skipped = main_total = sound_skipped = sound_total = 0; }
 	virtual u32 state_hash() const { return 0; }        // main RAM hash (netplay desync check)
 	virtual u32 fingerprint() const { return 0; }       // ROM identity (netplay)
 	// statically recompiled main CPU program (tools/recomp); "" on success, else the reason

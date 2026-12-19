@@ -21,6 +21,9 @@ var NBA_BASE = '/nbajam';
 //                       nbamht), like --game on the desktop
 //   ?perf=1             time each part (CPUs, blitter, sound, drawing) and show the share of
 //                       time each takes, every 2 s, over the picture and on the console
+//   ?audio=sdl          sound through SDL (on the page's main thread) instead of an AudioWorklet
+//   ?idleskip=0         run the CPUs' idle loops instruction by instruction (the default skips
+//                       them; the game runs the same either way, this only costs speed)
 // ---------------------------------------------------------------------------
 var nbaParams = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
 Module['nbaUrlErrors'] = [];
@@ -28,8 +31,10 @@ Module['arguments'] = [];
 if (nbaParams.get('game')) Module['arguments'].push('--game', nbaParams.get('game'));
 // ?host=1: start by hosting a room (for the game of ?game=, else the first one available)
 if (nbaParams.get('host') === '1') Module['arguments'].push('--host-room');
-// ?nettrace=N: log the online game's frame and state hash every N frames (tests; default 300)
 if (nbaParams.get('perf') === '1') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_PERF'] = '1'; }); }
+if (nbaParams.get('audio') === 'sdl') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_AUDIO'] = 'sdl'; }); }
+if (nbaParams.get('idleskip') === '0') { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_IDLESKIP'] = '0'; }); }
+// ?nettrace=N: log the online game's frame and state hash every N frames (tests; default 300)
 if (nbaParams.get('nettrace')) { Module['preRun'] = Module['preRun'] || []; Module['preRun'].push(function () { ENV['NBA_NET_TRACE'] = nbaParams.get('nettrace'); }); }
 
 function nbaRomUrls() {
@@ -231,5 +236,99 @@ window.addEventListener('pagehide', function () { if (nbaReady()) _nbarc_flush()
         out.push({ index: pads[i].index, id: pads[i].id, standard: pads[i].mapping === 'standard',
                    hat: hatAxis[pads[i].index + '|' + pads[i].id] !== undefined });
     return out;
+  };
+})();
+
+// ---------------------------------------------------------------------------
+// Sound through an AudioWorklet. SDL's browser audio fills its buffer from a ScriptProcessorNode,
+// on the page's main thread, between animation frames: when an emulated frame is slow (a TV box)
+// the callback runs late and the sound stutters. Here the game posts each frame's samples to a
+// worklet, which plays them on the browser's audio thread from its own queue. The queue starts
+// playing at 'target' samples (50 ms) and, when it runs dry within a second of starting (uneven
+// frames, not a pause), grows that by 25 ms, up to 150 ms; beyond target + 100 ms the oldest
+// samples are dropped, keeping the delay bounded. Without AudioWorklet (an old browser, a page
+// that is not https or localhost) the game keeps SDL's output.
+// ---------------------------------------------------------------------------
+Module['nbaAudio'] = (function () {
+  var RATE = 48000;
+  var ctx = null, node = null, ready = false;
+  var proc = [
+    "class NbaOut extends AudioWorkletProcessor {",
+    "  constructor() {",
+    "    super();",
+    "    this.buf = new Float32Array(1 << 15); this.r = 0; this.n = 0;",
+    "    this.target = 2400; this.playing = false; this.run = 0; this.under = 0; this.dropped = 0;",
+    "    this.port.onmessage = (e) => {",
+    "      const d = e.data;",
+    "      if (d === 'clear') { this.n = 0; this.playing = false; return; }",
+    "      if (d === 'stats') { this.port.postMessage({ queued: this.n, target: this.target, underruns: this.under, dropped: this.dropped }); return; }",
+    "      const m = this.buf.length;",
+    "      for (let i = 0; i < d.length; i++) {",
+    "        if (this.n === m) { this.r = (this.r + 1) % m; this.n--; this.dropped++; }",
+    "        this.buf[(this.r + this.n) % m] = d[i]; this.n++;",
+    "      }",
+    "      const max = this.target + 4800;",
+    "      if (this.n > max) { const k = this.n - this.target; this.r = (this.r + k) % m; this.n -= k; this.dropped += k; }",
+    "    };",
+    "  }",
+    "  process(inputs, outputs) {",
+    "    const out = outputs[0][0], m = this.buf.length;",
+    "    if (!this.playing && this.n >= this.target) { this.playing = true; this.run = 0; }",
+    "    let i = 0;",
+    "    if (this.playing) {",
+    "      for (; i < out.length && this.n > 0; i++) { out[i] = this.buf[this.r]; this.r = (this.r + 1) % m; this.n--; }",
+    "      this.run += i;",
+    "      if (i < out.length) { this.playing = false; this.under++; if (this.run < 48000) this.target = Math.min(this.target + 1200, 7200); }",
+    "    }",
+    "    for (; i < out.length; i++) out[i] = 0;",
+    "    return true;",
+    "  }",
+    "}",
+    "registerProcessor('nba-out', NbaOut);"
+  ].join('\n');
+  return {
+    // true when the worklet will be used (it loads in the background; samples posted before it is
+    // ready are dropped)
+    start: function () {
+      try {
+        if (typeof AudioWorkletNode === 'undefined' || !window.isSecureContext) return false;
+        var AC = window.AudioContext || window.webkitAudioContext;
+        ctx = new AC({ sampleRate: RATE, latencyHint: 'interactive' });
+        if (!ctx.audioWorklet) { ctx = null; return false; }
+        var url = URL.createObjectURL(new Blob([proc], { type: 'application/javascript' }));
+        ctx.audioWorklet.addModule(url).then(function () {
+          node = new AudioWorkletNode(ctx, 'nba-out', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+          node.connect(ctx.destination);
+          ready = true;
+        }).catch(function (e) { console.warn('sound: the audio worklet did not load: ' + e); });
+        return true;
+      } catch (e) { console.warn('sound: no audio worklet: ' + e); ctx = null; return false; }
+    },
+    push: function (samples) {
+      if (ready && ctx.state === 'running') node.port.postMessage(samples, [samples.buffer]);
+    },
+    clear: function () { if (ready) node.port.postMessage('clear'); },
+    context: function () { return ctx; },
+    // the queue's state, for tests: calls back with {queued, target, underruns, dropped}
+    // (samples at 48 kHz; the last two counted since the start)
+    stats: function (cb) {
+      if (!ready) { cb(null); return; }
+      node.port.onmessage = function (e) { cb(e.data); };
+      node.port.postMessage('stats');
+    },
+    // the perf readout's sound line (every 2 s): what happened since the last one
+    report: function (show) {
+      var self = this;
+      this.stats(function (st) {
+        if (!st) return;
+        var p = self.prev || { underruns: 0, dropped: 0 };
+        self.prev = st;
+        var ms = function (n) { return Math.round(n / RATE * 1000); };
+        var line = 'sound: queue ' + ms(st.queued) + ' ms, plays from ' + ms(st.target) + ' ms, ran dry ' +
+          (st.underruns - p.underruns) + 'x, dropped ' + ms(st.dropped - p.dropped) + ' ms';
+        console.log('perf: ' + line);
+        if (show) show(line);
+      });
+    }
   };
 })();
